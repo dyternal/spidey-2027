@@ -138,6 +138,8 @@ EXPORT extern RECT gRect;
 EXPORT extern LPDIRECTDRAWSURFACE7 g_pDDS_Scene;
 EXPORT extern D3DDEVICEDESC7 gD3DDevCaps;
 
+void patch_DXinit(void);
+
 void validate_DXContext(void);
 void validate_DXContextEntry(void);
 void validate_SVideoMode(void);

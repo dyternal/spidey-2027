@@ -3,6 +3,7 @@
 #include "PCTimer.h"
 #include "DXinit.h"
 #include "pcdcPad.h"
+#include "render_backend.h"
 
 #include "stdarg.h"
 #include <cstdio>
@@ -155,65 +156,80 @@ INLINE void SPIDEYDX_Shutdown(void)
 }
 
 // @Ok
+static WNDPROC g_origWndProc = nullptr;
+
 LRESULT CALLBACK SpideyWndProc(
-		HWND hWnd,
-		UINT uMsg,
-		WPARAM wParam,
-		LPARAM lParam)
+	HWND hWnd,
+	UINT uMsg,
+	WPARAM wParam,
+	LPARAM lParam)
 {
-#ifdef _WIN32
 	switch (uMsg)
 	{
-		case WM_KEYDOWN:
-			switch (wParam)
-			{
-				case VK_TAB:
-				case VK_SHIFT:
-				case VK_CONTROL:
-				case VK_LWIN:
-				case VK_RWIN:
-				case VK_APPS:
-					return 0;
-				case VK_F12:
-					PostMessageA(hWnd, WM_CLOSE, 0, 0);
-					return 0;
-				default:
-					return DefWindowProcA(hWnd, uMsg, wParam, lParam);
-			}
-			break;
-		case WM_DESTROY:
-			if (gMissingCD)
-			{
-				MessageBoxA(
-					0,
-					"Please insert the Spider-Man CD-ROM, select OK, and restart the game.",
-					"Spider-Man Error",
-					MB_TASKMODAL | MB_ICONEXCLAMATION);
-			}
-			PostQuitMessage(0);
-			break;
-		case WM_SIZE:
-			break;
-		case WM_ACTIVATE:
-			gActive = wParam != WA_INACTIVE;
-			break;
-		case WM_CLOSE:
-			DestroyWindow(hWnd);
-			return DefWindowProcA(hWnd, uMsg, wParam, lParam);
-		case WM_KEYUP:
-		case WM_CHAR:
-		case WM_DEADCHAR:
-		case WM_SYSKEYDOWN:
-		case WM_SYSKEYUP:
-		case WM_SYSCOMMAND:
-		case WM_HOTKEY:
-			break;
+	case WM_KEYDOWN:
+		switch (wParam)
+		{
+		case VK_TAB:
+		case VK_SHIFT:
+		case VK_CONTROL:
+		case VK_LWIN:
+		case VK_RWIN:
+		case VK_APPS:
+			return 0;
+		case VK_F12:
+			PostMessageA(hWnd, WM_CLOSE, 0, 0);
+			return 0;
 		default:
 			return DefWindowProcA(hWnd, uMsg, wParam, lParam);
-	}
-#endif
+		}
 
-	return 0;
+	case WM_SIZE:
+		if (wParam != SIZE_MINIMIZED)
+		{
+			u32 nw = LOWORD(lParam);
+			u32 nh = HIWORD(lParam);
+			if (nw > 0 && nh > 0 && GetRenderBackend())
+				GetRenderBackend()->Resize(nw, nh);
+		}
+		return DefWindowProcA(hWnd, uMsg, wParam, lParam);
+
+	case WM_ACTIVATE:
+	case WM_ACTIVATEAPP:
+	case WM_KILLFOCUS:
+		gActive = 1;
+		return 0;
+
+	case WM_SETFOCUS:
+		gActive = 1;
+		return DefWindowProcA(hWnd, uMsg, wParam, lParam);
+
+	case WM_CLOSE:
+		DestroyWindow(hWnd);
+		return 0;
+
+	case WM_DESTROY:
+		PostQuitMessage(0);
+		return 0;
+
+	case WM_KEYUP:
+	case WM_CHAR:
+	case WM_DEADCHAR:
+		return 0;
+
+	default:
+		return DefWindowProcA(hWnd, uMsg, wParam, lParam);
+	}
+}
+
+void InstallSpideyWndProc(HWND hWnd)
+{
+	if (!hWnd) return;
+	LONG_PTR cur = GetWindowLongPtrA(hWnd, GWLP_WNDPROC);
+	if (cur != reinterpret_cast<LONG_PTR>(SpideyWndProc))
+	{
+		g_origWndProc = reinterpret_cast<WNDPROC>(
+			SetWindowLongPtrA(hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SpideyWndProc)));
+	}
 }
 
 // @Ok

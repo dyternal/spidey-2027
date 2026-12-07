@@ -2,9 +2,14 @@
 #include "DXinit.h"
 #include "SpideyDX.h"
 #include "validate.h"
+#include "my_patch.h"
+#include "render_backend.h"
 
 #include <cstring>
 
+EXPORT volatile u32 g_dbgDrawPolyCalls = 0;
+EXPORT volatile u32 g_dbgBadSlot = 0;
+EXPORT volatile i32 g_dbgLastBadSlot = 0;
 EXPORT LPDIRECTDRAWSURFACE7 gDDSurface7;
 EXPORT bool gTexAlpha = false;
 EXPORT u32 dword_6B7A8C;
@@ -668,47 +673,15 @@ EXPORT void gsub_514DB0(LPVOID,
 void DXPOLY_BeginScene(void)
 {
 #ifdef _WIN32
-	print_if_false(gInBeginScene == 0, "nested BeginScene() calls!");
-	memset(gSceneBuffer, 0, sizeof(gSceneBuffer));
+	DXPOLY** sb = reinterpret_cast<DXPOLY**>(0x006B7AA0);
+	u8& inScene = *reinterpret_cast<u8*>(0x006BBAA4);
+	print_if_false(inScene == 0, "nested BeginScene() calls!");
+	memset(sb, 0, sizeof(DXPOLY*) * 0x1001);
+	inScene = 1;
 	gInBeginScene = 1;
-
-	if (gLowGraphics)
-	{
-		DDSURFACEDESC2 v13;
-		memset(&v13, 0, sizeof(v13));
-		v13.dwSize = sizeof(v13);
-
-		HRESULT hr = g_pDDS_Scene->Lock(0, &v13, 2048, 0);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		i32 width, height;
-		DXINIT_GetCurrentResolution(&width, &height);
-		f32 v9 = (f32)height;
-		f32 v8 = v9 * 0.5f;
-		f32 v10 = (f32)width;
-		f32 v7 = v10 * 0.5f;
-		gsub_514DB0(
-			v13.lpSurface,
-			width,
-			height,
-			v13.lPitch,
-			(gDxPolyBackgroundColor & 0xF8 | ((gDxPolyBackgroundColor & 0xFC00 | (gDxPolyBackgroundColor >> 3) & 0x1F0000) >> 2)) >> 3,
-			flt_56817C,
-			dword_568184,
-			v7,
-			v8);
-	}
-	else
-	{
-		HRESULT hr = g_D3DDevice7->BeginScene();
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		if (gDxPolyRelated)
-			hr = g_D3DDevice7->Clear(0, 0, 3, gDxPolyBackgroundColor, gFlDepthCompare, 0);
-		else
-			hr = g_D3DDevice7->Clear(0, 0, 1, gDxPolyBackgroundColor, gFlDepthCompare, 0);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-	}
+	g_dbgDrawPolyCalls = 0;
+	g_dbgBadSlot = 0;
+	GetRenderBackend()->BeginScene(gDxPolyBackgroundColor, gFlDepthCompare, gDxPolyRelated);
 #endif
 }
 
@@ -720,31 +693,38 @@ void DXPOLY_DrawPoly(
 		i32,
 		f32)
 {
-	if ( !gInBeginScene )
+#ifdef _WIN32
+	DXPOLY** sb = reinterpret_cast<DXPOLY**>(0x006B7AA0);
+	u8& inScene = *reinterpret_cast<u8*>(0x006BBAA4);
+	if ( !inScene )
 		DXERR_printf("drawing outside scene\r\n");
-	if (gLowGraphics && dword_6B7A8C != 1)
+	print_if_false(a2 <= 4096, "Invalid forced slot number!");
+	if (a2 < 0)
 	{
-		// @FIXME
-		DXERR_printf("DO ME");
+		i32 minBucket = (gHudOffset > 0 && gHudOffset < 4095) ? (gHudOffset + 1) : 1;
+		i32 span = 4096 - minBucket;
+		f32 z = pPoly->field_10[0].field_8;
+		if (z < 0.0f) z = 0.0f;
+		if (z > 1.0f) z = 1.0f;
+		a2 = minBucket + (i32)(z * (f32)span);
+		if (a2 > 4096) a2 = 4096;
 	}
-	else
+	if ((u32)a2 > 4096u)
 	{
-		print_if_false(a2 <= 4096, "Invalid forced slot number!");
-		pPoly->pNext = gSceneBuffer[a2];
-		gSceneBuffer[a2] = pPoly;
+		g_dbgBadSlot++;
+		g_dbgLastBadSlot = a2;
+		return;
 	}
+	pPoly->pNext = sb[a2];
+	sb[a2] = pPoly;
+	g_dbgDrawPolyCalls++;
+#endif
 }
 
 // @Ok
 void DXPOLY_EnableTexAlpha(bool a1)
 {
-#ifdef _WIN32
-	if (a1 != gTexAlpha)
-	{
-		gTexAlpha = a1;
-		g_D3DDevice7->SetTextureStageState(0, D3DTSS_ALPHAOP, a1 ? 4 : 3);
-	}
-#endif
+	gTexAlpha = a1;
 }
 
 // @MEDIUMTODO
@@ -758,20 +738,13 @@ void gsub_514ED0(void)
 void DXPOLY_EndScene(bool a1)
 {
 #ifdef _WIN32
-	if (gInBeginScene)
+	DXPOLY** sb = reinterpret_cast<DXPOLY**>(0x006B7AA0);
+	u8& inScene = *reinterpret_cast<u8*>(0x006BBAA4);
+	if (inScene)
 	{
+		inScene = 0;
 		gInBeginScene = 0;
-		renderScene();
-		if (gLowGraphics)
-		{
-			gsub_514ED0();
-			g_pDDS_Scene->Unlock(0);
-		}
-		else
-		{
-			HRESULT hr = g_D3DDevice7->EndScene();
-			D3D_ERROR_LOG_AND_QUIT(hr);
-		}
+		GetRenderBackend()->EndScene(sb, 4096, gHudOffset, gDxPolyRelated);
 
 		if (a1)
 		{
@@ -786,20 +759,8 @@ void DXPOLY_EndScene(bool a1)
 void DXPOLY_Flip(void)
 {
 #ifdef _WIN32
-	if (gDxOptionRelated)
-	{
-		DDBLTFX v4;
-		memset(&v4, 0, sizeof(v4));
-		v4.dwSize = sizeof(v4);
-
-		HRESULT hr = g_pDDS_SaveScreen->Blt(&gRect, g_pDDS_Scene, 0, 0x1000000, &v4);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-	}
-	else
-	{
-		HRESULT hr = g_pDDS_SaveScreen->Flip(0, 1);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-	}
+	void* sceneSurf = *reinterpret_cast<void**>(0x006B7908);
+	GetRenderBackend()->Flip(sceneSurf);
 #endif
 }
 
@@ -850,82 +811,8 @@ void DXPOLY_Init(u32 a1)
 	gDDSurface7 = 0;
 
 #ifdef _WIN32
-	g_D3DDevice7->SetRenderState(D3DRENDERSTATE_ANTIALIAS, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)4, 1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)7, gDxPolyRelated != 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)8, 3);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)9, 2);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)10, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)14, 1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)15, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)16, 1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)19, 2);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)20, 1);
-	if ( gLowGraphics )
-		g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)22, 1);
-	else
-		g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)22, 3);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)23, 4);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)24, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)25, 8);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)26, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)27, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)28, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)29, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)33, 0);
-	g_D3DDevice7->SetRenderState(D3DRENDERSTATE_FOGCOLOR, gFogColor);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)35, 0);
-	g_D3DDevice7->SetRenderState(D3DRENDERSTATE_FOGSTART, gFogStart);
-	g_D3DDevice7->SetRenderState(D3DRENDERSTATE_FOGEND, gFogEnd);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)38, 1065353216);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)40, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)41, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)47, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)48, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)52, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)53, 1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)54, 1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)55, 1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)56, 8);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)57, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)58, -1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)59, -1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)60, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)128, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)129, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)130, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)131, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)132, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)133, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)134, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)135, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)136, 1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)137, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)138, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)139, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)140, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)141, 1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)142, 1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)143, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)144, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)145, 1);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)146, 2);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)147, 2);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)148, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)151, 0);
-	g_D3DDevice7->SetRenderState((D3DRENDERSTATETYPE)152, 0);
-
-	g_D3DDevice7->SetTextureStageState(0, (D3DTEXTURESTAGESTATETYPE)1, 4);
-	g_D3DDevice7->SetTextureStageState(0, (D3DTEXTURESTAGESTATETYPE)2, 2);
-	g_D3DDevice7->SetTextureStageState(0, (D3DTEXTURESTAGESTATETYPE)3, 0);
-	g_D3DDevice7->SetTextureStageState(0, (D3DTEXTURESTAGESTATETYPE)4, 4);
-	g_D3DDevice7->SetTextureStageState(0, (D3DTEXTURESTAGESTATETYPE)5, 2);
-	g_D3DDevice7->SetTextureStageState(0, (D3DTEXTURESTAGESTATETYPE)6, 0);
-	g_D3DDevice7->SetTextureStageState(0, D3DTSS_ADDRESSU, gAddressU);
-	g_D3DDevice7->SetTextureStageState(0, D3DTSS_ADDRESSV, gAddressV);
-	g_D3DDevice7->SetTextureStageState(0, (D3DTEXTURESTAGESTATETYPE)16, gMagFilters[gCurrentFilterIndex]);
-	g_D3DDevice7->SetTextureStageState(0, (D3DTEXTURESTAGESTATETYPE)17, gMinFilters[gCurrentFilterIndex]);
-	g_D3DDevice7->SetTextureStageState(0, (D3DTEXTURESTAGESTATETYPE)18, 1);
+	GetRenderBackend()->SetDepthCompare(gDepthCompareIndex);
+	GetRenderBackend()->SetDepthWriting(gDepthWriting);
 #endif
 }
 
@@ -933,50 +820,6 @@ void DXPOLY_Init(u32 a1)
 // @Matching
 void DXPOLY_SaveScreen(void)
 {
-#ifdef _WIN32
-	char v7[32];
-	sprintf(v7, "scrn%4.4i.bmp", ++gScreenshotNumber);
-
-	DDSURFACEDESC2 v6;
-	memset(&v6, 0, sizeof(v6));
-	v6.dwSize = sizeof(v6);
-
-	if (gDxOptionRelated)
-	{
-		u32 width, height;
-		DXINIT_GetCurrentResolution(&width, &height);
-
-		HRESULT hr = g_pDDS_SaveScreen->Lock(&gRect, &v6, 16, 0);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		DXPOLY_SaveSurfaceAsBMP(
-				v7,
-				v6.lpSurface,
-				width,
-				height,
-				v6.lPitch,
-				&v6.ddpfPixelFormat,
-				false);
-		g_pDDS_SaveScreen->Unlock(&gRect);
-	}
-	else
-	{
-		HRESULT hr = g_pDDS_SaveScreen->Lock(0, &v6, 16, 0);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		DXPOLY_SaveSurfaceAsBMP(
-				v7,
-				v6.lpSurface,
-				v6.dwWidth,
-				v6.dwHeight,
-				v6.lPitch,
-				&v6.ddpfPixelFormat,
-				false);
-		g_pDDS_SaveScreen->Unlock(0);
-	}
-
-	DXERR_printf("Saved Screenshot %i.\r\n", gScreenshotNumber);
-#endif
 }
 
 // @MEDIUMTODO
@@ -995,48 +838,7 @@ void DXPOLY_SetBackgroundColor(u32 color)
 // @Ok
 void DXPOLY_SetBlendMode(u32 a1)
 {
-
-#ifdef _WIN32
-	u32 newBlendMode = a1;
-	if (gCurrentBlendMode != a1)
-	{
-		switch(a1)
-		{
-			default:
-				DXERR_printf("ERROR: Invalid blend mode passed to DXPOLY_SetBlendMode(): %lu\r\n", a1);
-				newBlendMode = 0;
-			case 0:
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_SRCBLEND, 2);
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_DESTBLEND, 1);
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_ALPHABLENDENABLE, 0);
-				DXPOLY_SetDepthWriting(1);
-				break;
-			case 3:
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_SRCBLEND, 1);
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_DESTBLEND, 4);
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_ALPHABLENDENABLE, 1);
-				DXPOLY_SetDepthWriting(0);
-				break;
-			case 1:
-			case 5:
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_SRCBLEND, 5);
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_DESTBLEND, 6);
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_ALPHABLENDENABLE, 1);
-				DXPOLY_SetDepthWriting(0);
-				break;
-			case 2:
-			case 4:
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_SRCBLEND, 5);
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_DESTBLEND, 2);
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_ALPHABLENDENABLE, 1);
-				DXPOLY_SetDepthWriting(0);
-				break;
-
-		}
-
-		gCurrentBlendMode = newBlendMode;
-	}
-#endif
+	gCurrentBlendMode = (a1 <= 5) ? a1 : 0;
 }
 
 // @Ok
@@ -1048,30 +850,16 @@ void DXPOLY_SetDepthCompare(u32 a1)
 	{
 		if (!a1)
 		{
-			if (gDepthWriting)
-			{
-				g_D3DDevice7->SetRenderState(D3DRENDERSTATE_ZENABLE, 0);
-				gDepthWriting = 0;
-				DXERR_printf("Depth Buffering Disabled.\r\n");
-			}
-
+			gDepthWriting = 0;
+			GetRenderBackend()->SetDepthWriting(false);
 			return;
 		}
-
-		if (!gDepthWriting)
-		{
-			g_D3DDevice7->SetRenderState(D3DRENDERSTATE_ZENABLE, 1);
-			gDepthWriting = 1;
-			DXERR_printf("Depth Buffering Enabled.\r\n");
-		}
-
+		gDepthWriting = 1;
+		GetRenderBackend()->SetDepthWriting(true);
 		if (a1 != gDepthCompareIndex)
 		{
-			g_D3DDevice7->SetRenderState(D3DRENDERSTATE_ZFUNC, a1);
-			char* status = gD3DDepthCompareNames[a1];
 			gDepthCompareIndex = a1;
-
-			DXERR_printf("Depth Compare = %s\r\n", status);
+			GetRenderBackend()->SetDepthCompare(a1);
 			if ( a1 == 5 || (gFlDepthCompare = 1.0f, a1 == 7) )
 				gFlDepthCompare = 0.0f;
 		}
@@ -1086,14 +874,8 @@ void DXPOLY_SetDepthWriting(bool a1)
 #ifdef _WIN32
 	if (gDxPolyRelated && a1 != gDepthWriting)
 	{
-		g_D3DDevice7->SetRenderState(D3DRENDERSTATE_ZWRITEENABLE, a1);
 		gDepthWriting = a1;
-
-		char *status = "Enabled";
-		if (!a1)
-			status = "Disabled";
-
-		DXERR_printf("Depth Buffer Writes %s.\r\n", status);
+		GetRenderBackend()->SetDepthWriting(a1);
 	}
 #endif
 }
@@ -1102,20 +884,7 @@ void DXPOLY_SetDepthWriting(bool a1)
 // @Matching
 void DXPOLY_SetFilterMode(u32 filterIndex)
 {
-#ifdef _WIN32
-	if (filterIndex != gCurrentFilterIndex)
-	{
-		g_D3DDevice7->SetTextureStageState(0, D3DTSS_MAGFILTER, gMagFilters[filterIndex]);
-		g_D3DDevice7->SetTextureStageState(0, D3DTSS_MINFILTER, gMinFilters[filterIndex]);
-
-		gCurrentFilterIndex = filterIndex;
-
-		char *status = "PointSample";
-		if (filterIndex)
-			status = "Bilinear";
-		DXERR_printf("Filter %s.\r\n", status);
-	}
-#endif
+	gCurrentFilterIndex = filterIndex;
 }
 
 // @Ok
@@ -1138,14 +907,25 @@ void DXPOLY_SetOutlineColor(u32 a1)
 // @Matching
 void DXPOLY_SetTexture(LPDIRECTDRAWSURFACE7 a1)
 {
-#ifdef _WIN32
-	if (a1 != gDDSurface7)
-	{
-		HRESULT hr = g_D3DDevice7->SetTexture(0, a1);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-		gDDSurface7 = a1;
-	}
-#endif
+	gDDSurface7 = a1;
+}
+
+void patch_DXPOLY(void)
+{
+	PATCH_PUSH_RET(0x00502220, DXPOLY_Init);
+	PATCH_PUSH_RET(0x005027B0, DXPOLY_BeginScene);
+	PATCH_PUSH_RET(0x00502990, DXPOLY_Flip);
+	PATCH_PUSH_RET(0x00502A40, DXPOLY_EndScene);
+	PATCH_PUSH_RET(0x00502D60, DXPOLY_SetBlendMode);
+	PATCH_PUSH_RET(0x00502EC0, DXPOLY_SetFilterMode);
+	PATCH_PUSH_RET(0x00502F30, DXPOLY_SetTexture);
+	PATCH_PUSH_RET(0x00502F90, DXPOLY_SetBackgroundColor);
+	PATCH_PUSH_RET(0x00502FA0, DXPOLY_SetOutlineColor);
+	PATCH_PUSH_RET(0x00502FB0, DXPOLY_SetDepthCompare);
+	PATCH_PUSH_RET(0x00503070, DXPOLY_SetDepthWriting);
+	PATCH_PUSH_RET(0x005030D0, DXPOLY_SetHUDOffset);
+	PATCH_PUSH_RET(0x00503100, DXPOLY_DrawPoly);
+	PATCH_PUSH_RET(0x005033E0, DXPOLY_SaveScreen);
 }
 
 // @Ok

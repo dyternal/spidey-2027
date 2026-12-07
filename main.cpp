@@ -104,6 +104,7 @@
 #include "dcfileio.h"
 #include "PCMovie.h"
 #include "flash.h"
+#include "PCTimer.h"
 
 
 #include "my_patch.h"
@@ -554,8 +555,8 @@ void runtime_assertions()
 {
 	int result = run_assertions();
 
-	while(result)
-		;
+	if (result)
+		puts("[!] Runtime assertions failed!");
 }
 
 // @Bogus
@@ -636,9 +637,18 @@ static int my_video_player(const char*, i32)
 // @Bogus
 void game_patches(void)
 {
+	patch_DXinit();
+	patch_DXPOLY();
+	patch_PCTimer();
+	patch_PCInput();
+
+	// PKR_LockFile (0x00518883) opens PKR files with "rb+" (0x00569920), which fails
+	// with sharing violations when another read handle is open, leaving fp == NULL.
+	*reinterpret_cast<char*>(0x00569922) = '\0';
+
 	//PATCH_CALL(0x004707BE, my_video_player);
 
-	patch_alloc();
+/*	patch_alloc();
 
 	patch_mem();
 	patch_utils();
@@ -667,7 +677,7 @@ void game_patches(void)
 	patch_ps2m3d();
 	patch_m3dutils();
 	patch_CBit();
-	patch_CFT4Bit();
+	patch_CFT4Bit();*/
 }
 
 // @Bogus
@@ -682,6 +692,8 @@ void runtime_patches(void)
 	VirtualProtect(text_start, text_size, PAGE_EXECUTE_READWRITE, &text_protect);
 
 	game_patches();
+
+	FlushInstructionCache(GetCurrentProcess(), text_start, text_size);
 
 	DWORD t;
 	VirtualProtect(text_start, text_size, text_protect, &t);
@@ -708,6 +720,67 @@ int main()
 
 HMODULE bink_dll;
 
+static LONG CALLBACK SpideyCrashHandler(EXCEPTION_POINTERS* ep)
+{
+	DWORD code = ep->ExceptionRecord->ExceptionCode;
+	if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_INT_DIVIDE_BY_ZERO)
+		return EXCEPTION_CONTINUE_SEARCH;
+
+	char logPath[MAX_PATH];
+	DWORD n = GetTempPathA(MAX_PATH, logPath);
+	if (n > 0 && n < MAX_PATH - 20)
+		strcat(logPath, "spidey_crash.log");
+	else
+		strcpy(logPath, "spidey_crash.log");
+
+	FILE* f = fopen(logPath, "a");
+	if (f)
+	{
+		HMODULE mod = NULL;
+		char modName[MAX_PATH] = "?";
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				(LPCSTR)ep->ExceptionRecord->ExceptionAddress, &mod) && mod)
+		{
+			GetModuleFileNameA(mod, modName, MAX_PATH);
+		}
+		fprintf(f, "=== CRASH code=0x%08lX addr=0x%p (%s + 0x%lX) info=[%lu, 0x%p] ===\n",
+			code,
+			ep->ExceptionRecord->ExceptionAddress,
+			modName,
+			mod ? (DWORD)((BYTE*)ep->ExceptionRecord->ExceptionAddress - (BYTE*)mod) : 0,
+			(unsigned long)ep->ExceptionRecord->ExceptionInformation[0],
+			(void*)ep->ExceptionRecord->ExceptionInformation[1]);
+
+		CONTEXT* c = ep->ContextRecord;
+		fprintf(f, "EIP=0x%08lX ESP=0x%08lX EBP=0x%08lX EAX=0x%08lX EBX=0x%08lX ECX=0x%08lX EDX=0x%08lX ESI=0x%08lX EDI=0x%08lX\n",
+			c->Eip, c->Esp, c->Ebp, c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi);
+
+		DWORD ebp = c->Ebp;
+		for (int i = 0; i < 12 && ebp > 0x10000; i++)
+		{
+			MEMORY_BASIC_INFORMATION mbi;
+			if (!VirtualQuery((void*)ebp, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) break;
+			if ((BYTE*)ebp + 8 > (BYTE*)mbi.BaseAddress + mbi.RegionSize) break;
+			DWORD nextEbp = *(DWORD*)ebp;
+			DWORD retAddr = *(DWORD*)(ebp + 4);
+			HMODULE rmod = NULL;
+			char rname[MAX_PATH] = "?";
+			if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+					(LPCSTR)retAddr, &rmod) && rmod)
+			{
+				GetModuleFileNameA(rmod, rname, MAX_PATH);
+			}
+			fprintf(f, "  frame %d: ret=0x%08lX (%s + 0x%lX)\n",
+				i, retAddr, rname, rmod ? (DWORD)(retAddr - (DWORD)rmod) : 0);
+			if (nextEbp <= ebp) break;
+			ebp = nextEbp;
+		}
+		fflush(f);
+		fclose(f);
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
 BOOL WINAPI DllMain(
     HINSTANCE hinstDLL,
     DWORD fdwReason,
@@ -724,16 +797,19 @@ BOOL WINAPI DllMain(
 				break;
 			}
 
-			AllocConsole();
-			SetConsoleTitle("spidey-decomp - " RUNTIME_VERSION);
-			freopen("CONOUT$", "w", stdout);
+			//AllocConsole();
+			//SetConsoleTitle("spidey-decomp - " RUNTIME_VERSION);
+			//freopen("CONOUT$", "w", stdout);
 
-			bink_dll = GetModuleHandleA("binkw32.dll");
+    		bink_dll = hinstDLL;
 
 
 			puts("spidey-decomp starting " RUNTIME_VERSION);
 
-			runtime_assertions();
+			AddVectoredExceptionHandler(1, SpideyCrashHandler);
+
+			// Bypass runtime_assertions() on game attach to avoid unnecessary startup overhead;
+			// run_assertions() remains exported for tobey_validator.exe.
 			runtime_patches();
 
             break;

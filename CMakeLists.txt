@@ -33,8 +33,23 @@ endif()
 
 
 file(GLOB SRC_FILES *.cpp)
+list(REMOVE_ITEM SRC_FILES
+		"${CMAKE_SOURCE_DIR}/maketree.cpp"
+		"${CMAKE_SOURCE_DIR}/launcher.cpp"
+)
 
-add_executable(${PROJECT_NAME} ${SRC_FILES})
+# Asıl oyun decompilation ve patch kütüphanesi (spider.dll)
+add_library(${PROJECT_NAME} SHARED ${SRC_FILES})
+
+if (UNIX)
+	target_link_libraries(${PROJECT_NAME} ${LIBZ_NAME})
+elseif(WIN32)
+	target_link_libraries(${PROJECT_NAME} ${CMAKE_SOURCE_DIR}/lib/safesehzlib.lib winmm.lib dinput8.lib dxguid.lib dsound.lib ddraw.lib)
+
+	# SpideyPC.exe'yi spider.dll ile başlatan yardımcı exe
+	add_executable(spidey_launcher launcher.cpp)
+	add_dependencies(spidey_launcher ${PROJECT_NAME})
+endif ()
 
 if (UNIX)
 	target_link_libraries(${PROJECT_NAME} ${LIBZ_NAME})

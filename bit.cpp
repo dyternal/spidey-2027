@@ -2612,33 +2612,33 @@ void validate_CSpark(void)
 // @Bogus
 void patch_CBit(void)
 {
-	PATCH_PUSH_RET(0x004088E0, CBit::AttachTo);
-	PATCH_PUSH_RET(0x00408900, CBit::DeleteFrom);
-	PATCH_PUSH_RET(0x00408930, CBit::Die);
-	PATCH_PUSH_RET(0x00408950, CBit::SetPos);
+	PATCH_PUSH_RET(0x004088E0, &CBit::AttachTo);
+	PATCH_PUSH_RET(0x00408900, &CBit::DeleteFrom);
+	PATCH_PUSH_RET(0x00408930, &CBit::Die);
+	PATCH_PUSH_RET(0x00408950, &CBit::SetPos);
 	PATCH_PUSH_RET_POLY(
 		0x004090E0,
 		CQuadBit::SetTexture,
 		"?SetTexture@CQuadBit@@QAEXHH@Z");
-	PATCH_PUSH_RET(0x00409390, CQuadBit::SetSemiTransparent);
-	PATCH_PUSH_RET(0x0040A920, CSimpleTexturedRibbon::SetRGB);
+	PATCH_PUSH_RET(0x00409390, &CQuadBit::SetSemiTransparent);
+	PATCH_PUSH_RET(0x0040A920, &CSimpleTexturedRibbon::SetRGB);
 }
 
 // @Bogus
 void patch_CFT4Bit(void)
 {
-	PATCH_PUSH_RET(0x00408C70, CFT4Bit::SetScale);
-	PATCH_PUSH_RET(0x00408C80, CFT4Bit::SetSemiTransparent);
-	PATCH_PUSH_RET(0x00408CC0, CFT4Bit::SetTint);
+	PATCH_PUSH_RET(0x00408C70, &CFT4Bit::SetScale);
+	PATCH_PUSH_RET(0x00408C80, &CFT4Bit::SetSemiTransparent);
+	PATCH_PUSH_RET(0x00408CC0, &CFT4Bit::SetTint);
 
-	PATCH_PUSH_RET(0x00408CF0, CFT4Bit::SetAnim);
-	PATCH_PUSH_RET(0x00408E90, CFT4Bit::SetFrame);
-	PATCH_PUSH_RET_POLY(0x00408DF0, CFT4Bit::SetTexture, "?SetTexture@CFT4Bit@@QAEXPAUTexture@@@Z");
-	PATCH_PUSH_RET(0x00408EF0, CFT4Bit::Fade);
-	PATCH_PUSH_RET(0x00408C60, CFT4Bit::SetAnimSpeed);
-	PATCH_PUSH_RET(0x00408C90, CFT4Bit::SetTransparency);
+	PATCH_PUSH_RET(0x00408CF0, &CFT4Bit::SetAnim);
+	PATCH_PUSH_RET(0x00408E90, &CFT4Bit::SetFrame);
+	PATCH_PUSH_RET_POLY(0x00408DF0, &CFT4Bit::SetTexture, "?SetTexture@CFT4Bit@@QAEXPAUTexture@@@Z");
+	PATCH_PUSH_RET(0x00408EF0, &CFT4Bit::Fade);
+	PATCH_PUSH_RET(0x00408C60, &CFT4Bit::SetAnimSpeed);
+	PATCH_PUSH_RET(0x00408C90, &CFT4Bit::SetTransparency);
 
-	PATCH_PUSH_RET_POLY(0x004C9460, CFT4Bit::SetTexture, "?Spool_FindTextureEntry@@YAPAUTexture@@I@Z");
+	PATCH_PUSH_RET_POLY(0x004C9460, &CFT4Bit::SetTexture, "?Spool_FindTextureEntry@@YAPAUTexture@@I@Z");
 
-	PATCH_PUSH_RET_POLY(0x0040F980, CSimpleAnim::Move, "?Move@CSimpleAnim@@UAEXXZ");
+	PATCH_PUSH_RET_POLY(0x0040F980, &CSimpleAnim::Move, "?Move@CSimpleAnim@@UAEXXZ");
 }

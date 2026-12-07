@@ -6,11 +6,17 @@
 #include "spool.h"
 #include "dcfileio.h"
 #include "validate.h"
+#include "my_patch.h"
+#include "render_backend.h"
 
 #include "my_assert.h"
 
 #include <cstring>
 #include <cstdlib>
+
+#ifndef DS_INCOMPLETE
+#define DS_INCOMPLETE MAKE_HRESULT(0, 0x878, 20) // 0x08780014
+#endif
 
 // @Ok
 EXPORT SPushOffset *gPushOffsetAddr;
@@ -47,13 +53,14 @@ LPDIRECTDRAWSURFACE7 g_pDDS_Scene;
 
 EXPORT LPDIRECTDRAWCLIPPER g_pClipper;
 
-EXPORT SVideoMode gVideoModes[5] =
+EXPORT SVideoMode gVideoModes[6] =
 {
 	{ 0x200, 0x180, 2 },
 	{ 0x280, 0x1E0, 6 },
 	{ 0x320, 0x258, 4 },
 	{ 0x400, 0x300, 4 },
 	{ 0x500, 0x400, 4 },
+	{ 1920,  1080,  4 },
 };
 
 EXPORT struct tagPOINT Point;
@@ -63,6 +70,43 @@ EXPORT LPDIRECT3D7 g_D3D7;
 
 LPDIRECT3DDEVICE7 g_D3DDevice7;
 D3DDEVICEDESC7 gD3DDevCaps;
+
+#ifdef _WIN32
+#define G_DX_OPTION_RELATED (*reinterpret_cast<i32*>(0x006B78F4))
+#define G_DISPLAY_MODE_CONTEXT (*reinterpret_cast<DXVideoModeContext*>(0x006B5998))
+#define G_DISPLAY_DEVICE_INDEX (*reinterpret_cast<u32*>(0x02E09810))
+#define G_LPDD (*reinterpret_cast<LPDIRECTDRAW7*>(0x006B7900))
+#define G_TOTAL_VIDEO_MEMORY (*reinterpret_cast<DWORD*>(0x006B78E0))
+#define G_DX_RES_X (*reinterpret_cast<u32*>(0x006B78E4))
+#define G_DX_RES_Y (*reinterpret_cast<u32*>(0x006B78E8))
+#define G_GAME_RES_X (*reinterpret_cast<i32*>(0x00568154))
+#define G_GAME_RES_Y (*reinterpret_cast<i32*>(0x00568158))
+#define G_COLOR_COUNT (*reinterpret_cast<u32*>(0x006B78EC))
+#define G_POINT (*reinterpret_cast<tagPOINT*>(0x006B5950))
+#define G_RECT (*reinterpret_cast<RECT*>(0x006B5958))
+#define G_PDDS_SAVESCREEN (*reinterpret_cast<LPDIRECTDRAWSURFACE7*>(0x006B7904))
+#define G_PDDS_SCENE (*reinterpret_cast<LPDIRECTDRAWSURFACE7*>(0x006B7908))
+#define G_PCLIPPER (*reinterpret_cast<LPDIRECTDRAWCLIPPER*>(0x006B7914))
+#define G_D3DDEV (*reinterpret_cast<LPDIRECT3DDEVICE7*>(0x006B791C))
+#define G_D3D_CAPS (*reinterpret_cast<D3DDEVICEDESC7*>(0x006B5788))
+#define G_3D_ACCEL (*reinterpret_cast<u8*>(0x00562D64))
+#else
+#define G_DX_OPTION_RELATED gDxOptionRelated
+#define G_DISPLAY_MODE_CONTEXT gDisplayModeContext
+#define G_DISPLAY_DEVICE_INDEX gDisplayDeviceIndex
+#define G_LPDD lpDD
+#define G_TOTAL_VIDEO_MEMORY gTotalVideoMemory
+#define G_DX_RES_X gDxResolutionX
+#define G_DX_RES_Y gDxResolutionY
+#define G_GAME_RES_X gGameResolutionX
+#define G_GAME_RES_Y gGameResolutionY
+#define G_COLOR_COUNT gColorCount
+#define G_POINT Point
+#define G_RECT gRect
+#define G_PDDS_SAVESCREEN g_pDDS_SaveScreen
+#define G_PDDS_SCENE g_pDDS_Scene
+#define G_PCLIPPER g_pClipper
+#endif
 
 // @Ok
 void gsub_5027A0(void)
@@ -1356,7 +1400,7 @@ INLINE void enumDisplayModes(void)
 	v123.dwSize = 124;
 	v123.ddpfPixelFormat.dwRGBBitCount = 16;
 	v123.ddsCaps.dwCaps = DDSCAPS_3DDEVICE;
-	HRESULT hr = lpDD->EnumDisplayModes(0, &v123, &gDisplayModeContext, enumerateModesCB);
+	HRESULT hr = G_LPDD->EnumDisplayModes(0, &v123, &G_DISPLAY_MODE_CONTEXT, enumerateModesCB);
 	D3D_ERROR_LOG_AND_QUIT(hr);
 #endif
 }
@@ -1382,9 +1426,9 @@ HRESULT WINAPI enumerateModesCB(LPDDSURFACEDESC2 pDesc, void* pUnkContext)
 		if (pDesc->ddpfPixelFormat.dwRGBBitCount < 16)
 			return TRUE;
 
-		for (i32 i = 0; i <= 5; i++)
+		for (i32 i = 0; i <= 6; i++)
 		{
-			if (i == 5)
+			if (i == 6)
 				return TRUE;
 
 
@@ -1474,198 +1518,88 @@ INLINE char* getNextNumber(
 	return a1;
 }
 
+#ifdef _WIN32
+static HRESULT WINAPI DummyEnumTextureFormats(void*, LPD3DENUMPIXELFORMATSCALLBACK cb, LPVOID ctx)
+{
+	if (!cb) return DD_OK;
+	DDPIXELFORMAT fmts[4] = {};
+	// ARGB8888
+	fmts[0].dwSize = sizeof(DDPIXELFORMAT);
+	fmts[0].dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS;
+	fmts[0].dwRGBBitCount = 32;
+	fmts[0].dwRBitMask = 0x00FF0000;
+	fmts[0].dwGBitMask = 0x0000FF00;
+	fmts[0].dwBBitMask = 0x000000FF;
+	fmts[0].dwRGBAlphaBitMask = 0xFF000000;
+	// ARGB4444
+	fmts[1].dwSize = sizeof(DDPIXELFORMAT);
+	fmts[1].dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS;
+	fmts[1].dwRGBBitCount = 16;
+	fmts[1].dwRBitMask = 0x0F00;
+	fmts[1].dwGBitMask = 0x00F0;
+	fmts[1].dwBBitMask = 0x000F;
+	fmts[1].dwRGBAlphaBitMask = 0xF000;
+	// ARGB1555
+	fmts[2].dwSize = sizeof(DDPIXELFORMAT);
+	fmts[2].dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS;
+	fmts[2].dwRGBBitCount = 16;
+	fmts[2].dwRBitMask = 0x7C00;
+	fmts[2].dwGBitMask = 0x03E0;
+	fmts[2].dwBBitMask = 0x001F;
+	fmts[2].dwRGBAlphaBitMask = 0x8000;
+	// RGB565
+	fmts[3].dwSize = sizeof(DDPIXELFORMAT);
+	fmts[3].dwFlags = DDPF_RGB;
+	fmts[3].dwRGBBitCount = 16;
+	fmts[3].dwRBitMask = 0xF800;
+	fmts[3].dwGBitMask = 0x07E0;
+	fmts[3].dwBBitMask = 0x001F;
+	for (int i = 0; i < 4; i++)
+	{
+		if (cb(&fmts[i], ctx) == D3DENUMRET_CANCEL) break;
+	}
+	return DD_OK;
+}
+
+static HRESULT __stdcall DummyD3D7_Ok() { return 0; }
+static void* g_dummyD3DVtable[32] = {
+	(void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok,
+	(void*)DummyEnumTextureFormats,
+	(void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok,
+	(void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok,
+	(void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok,
+	(void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok,
+	(void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok,
+	(void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok,
+	(void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok, (void*)DummyD3D7_Ok,
+};
+static void* g_dummyD3DObj = (void*)g_dummyD3DVtable;
+#endif
+
 // @Ok
 u8 initDirect3D7(u32 a1)
 {
 #ifdef _WIN32
-	u32 v77 = (a1 & 2);
-	HRESULT hr;
+	HWND hwnd = *reinterpret_cast<HWND*>(0x006B58D0);
+	if (!hwnd) hwnd = gDxHwnd;
+	if (!GetRenderBackend()->Init(hwnd, G_DX_RES_X, G_DX_RES_Y))
+		return 0;
 
-	LPDIRECT3D7 v1 = g_D3D7;
-	if (!v1)
-	{
-		hr = lpDD->QueryInterface(IID_IDirect3D7, reinterpret_cast<void**>(&g_D3D7));
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		v1 = g_D3D7;
-	}
-
-	DXContext Context;
-	memset(&Context, 0, sizeof(Context));
-
-	hr = v1->EnumDevices(MyD3DEnumCallback, reinterpret_cast<void**>(&Context));
-	D3D_ERROR_LOG_AND_QUIT(hr);
-
-
-	i32 i_d3dDevice = -1;
-	i32 i_RGB = -1;
-	i32 i_hal = -1;
-	i32 i_tnl = -1;
-
-	if (Context.mNumEntries >= 1)
-	{
-		for (
-				i32 i = Context.mNumEntries - 1;
-				i >= 0;
-				i--)
-		{
-			if (!memcmp(&Context.mEntry[i].mDeviceDesc.deviceGUID, &IID_IDirect3DTnLHalDevice, sizeof(_GUID)))
-			{
-				i_tnl = i;
-			}
-			else if (!memcmp(&Context.mEntry[i].mDeviceDesc.deviceGUID, &IID_IDirect3DHALDevice, sizeof(_GUID)))
-			{
-				i_hal = i;
-			}
-			else if (!memcmp(&Context.mEntry[i].mDeviceDesc.deviceGUID, &IID_IDirect3DRGBDevice, sizeof(_GUID)))
-			{
-				i_RGB = i;
-			}
-		}
-
-		if (i_tnl == -1 && i_hal == -1)
-		{
-			g3DAccelator = 0;
-		}
-		else
-		{
-			g3DAccelator = 1;
-		}
-	}
-	else
-	{
-		g3DAccelator = 0;
-	}
-
-	if (!gLowGraphics)
-	{
-		if (i_tnl != -1)
-		{
-			i_d3dDevice = i_tnl;
-		}
-		else if (i_hal != -1)
-		{
-			i_d3dDevice = i_hal;
-		}
-		else if (i_RGB != -1)
-		{
-			i_d3dDevice = -1;
-		}
-
-		if (!g3DAccelator)
-		{
-			if (pDDS)
-			{
-				hr = g_pDDS_Scene->DeleteAttachedSurface(0, pDDS);
-				D3D_ERROR_LOG_AND_QUIT(hr);
-
-				hr = pDDS->Release();
-				D3D_ERROR_LOG_AND_QUIT(hr);
-				pDDS = 0;
-				v77 = 0;
-			}
-
-			gLowGraphics = 1;
-			i_d3dDevice = i_RGB;
-		}
-	}
-	else
-	{
-		i_d3dDevice = i_RGB;
-	}
-
-	print_if_false(i_d3dDevice != -1, "no D3D device found!");
-	if (i_d3dDevice == i_tnl && i_hal != -1)
-	{
-		i_d3dDevice = i_hal;
-	}
-	DXERR_printf("D3D Device: %s\n", Context.mEntry[i_d3dDevice].pDescription);
-
-	if (Context.mNumEntries > 0)
-	{
-		for (i32 i = 0; i < Context.mNumEntries; i++)
-		{
-			free(Context.mEntry[i].pDescription);
-		}
-	}
-
-	DxZBufferContext zBufContext;
-	memset(&zBufContext, 0, sizeof(zBufContext));
-
-	GUID& pGUID = Context.mEntry[i_d3dDevice].mDeviceDesc.deviceGUID;
-	hr = g_D3D7->EnumZBufferFormats(
-			pGUID,
-			enumerateZBuffersCB,
-			reinterpret_cast<void*>(&zBufContext));
-	D3D_ERROR_LOG_AND_QUIT(hr);
-
-	if (v77 && !gLowGraphics)
-	{
-		i32 i_ZBuf = 0;
-		for (
-				i32 i = 1;
-				i < zBufContext.mNumEntries;
-				i++)
-		{
-			if (zBufContext.mEntry[i].dwRGBBitCount == 16)
-				i_ZBuf = i;
-		}
-
-		if (zBufContext.mEntry[i_ZBuf].dwRGBBitCount != 16)
-		{
-			i_ZBuf = zBufContext.mNumEntries - 1;
-			DXERR_printf(
-					"No 16-bit ZBuffer found. Using %i-bit ZBuffer\r\n",
-					zBufContext.mEntry[i_ZBuf].dwRGBBitCount);
-		}
-
-		DXERR_printf("ZBuffer: %i\n", zBufContext.mEntry[i_ZBuf].dwRGBBitCount);
-
-		DDSURFACEDESC2 v81;
-		memset(&v81, 0, sizeof(v81));
-
-		v81.dwWidth = gDxResolutionX;
-		v81.dwSize = sizeof(v81);
-		v81.dwFlags = DDSD_PIXELFORMAT | DDSD_WIDTH | DDSD_HEIGHT | DDSD_CAPS;
-		v81.ddsCaps.dwCaps = DDSCAPS_ZBUFFER;
-		v81.dwHeight = gDxResolutionY;
-		memcpy(&v81.ddpfPixelFormat, &zBufContext.mEntry[i_ZBuf], sizeof(v81.ddpfPixelFormat));
-
-		if ( i_d3dDevice == i_RGB )
-			v81.ddsCaps.dwCaps = DDSCAPS_ZBUFFER | DDSCAPS_SYSTEMMEMORY;
-		hr = lpDD->CreateSurface(&v81, &pDDS, 0);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		hr = g_pDDS_Scene->AddAttachedSurface(pDDS);
-		if (hr == DDERR_CANNOTATTACHSURFACE)
-		{
-			if (gColorCount > 0x10)
-			{
-				return 0;
-			}
-		}
-		D3D_ERROR_LOG_AND_QUIT(hr);
-	}
-	
-	hr = g_D3D7->CreateDevice(pGUID, g_pDDS_Scene, &g_D3DDevice7);
-	D3D_ERROR_LOG_AND_QUIT(hr);
-
-	hr = g_D3DDevice7->GetCaps(&gD3DDevCaps);
-	D3D_ERROR_LOG_AND_QUIT(hr);
-
-	D3DVIEWPORT7 v80;
-	v80.dwWidth = gDxResolutionX;
-	v80.dwHeight = gDxResolutionY;
-	v80.dwX = 0;
-	v80.dwY = 0;
-	v80.dvMinZ = 0.0;
-	v80.dvMaxZ = 1.0;
-
-	hr = g_D3DDevice7->SetViewport(&v80);
-	D3D_ERROR_LOG_AND_QUIT(hr);
-
-	if ( (gD3DDevCaps.dwTextureOpCaps & 5) == 0 )
-		DXERR_printf("\tSelected 3D device does not support Modulate2X color mode!\r\n");
+	G_3D_ACCEL = 1;
+	*reinterpret_cast<i32*>(0x006B78F8) = 0; // gLowGraphics = 0
+	memset(&G_D3D_CAPS, 0, sizeof(G_D3D_CAPS));
+	G_D3D_CAPS.dwMaxTextureWidth = 4096;
+	G_D3D_CAPS.dwMaxTextureHeight = 4096;
+	G_D3D_CAPS.dwTextureOpCaps = 0xFFFFFFFF;
+	// Also write exact SpideyPC.exe offsets for D3DDEVICEDESC7 + PCTex globals
+	*reinterpret_cast<u32*>(0x006B5804) = 4096; // dwMaxTextureWidth
+	*reinterpret_cast<u32*>(0x006B5808) = 4096; // dwMaxTextureHeight
+	*reinterpret_cast<u32*>(0x006B5810) = 0;    // dwMaxTextureAspectRatio
+	*reinterpret_cast<u32*>(0x006B57DC) = 0;    // dpcTriCaps.dwTextureCaps
+	*reinterpret_cast<u32*>(0x00ADB3A8) = 4096; // G_MAX_TEXTURE_WIDTH
+	*reinterpret_cast<u32*>(0x00ADB3AC) = 4096; // G_TEXTURE_HEIGHT
+	*reinterpret_cast<u32*>(0x00ADB3B0) = 0;    // G_MAX_TEXTURE_ASPECT_RATIO
+	G_D3DDEV = reinterpret_cast<LPDIRECT3DDEVICE7>(&g_dummyD3DObj);
 #endif
 
 	return 1;
@@ -1675,11 +1609,12 @@ u8 initDirect3D7(u32 a1)
 void initDirectDraw7(HWND hwnd)
 {
 #ifdef _WIN32
+	G_DX_OPTION_RELATED = 1;
 	GUID Guid;
 	DXContext Context;
 
 	memset(&Context, 0, sizeof(Context));
-	memset(&gDisplayModeContext, 0, sizeof(gDisplayModeContext));
+	memset(&G_DISPLAY_MODE_CONTEXT, 0, sizeof(G_DISPLAY_MODE_CONTEXT));
 	memset(&Guid, 0, sizeof(Guid));
 	
 	HRESULT hr = DirectDrawEnumerateEx(
@@ -1692,27 +1627,22 @@ void initDirectDraw7(HWND hwnd)
 	D3D_ERROR_LOG_AND_QUIT(hr);
 
 	u32 chosenDisplayIndex = Context.mNumEntries - 1;
-	if (gDisplayDeviceIndex < chosenDisplayIndex)
+	if (G_DISPLAY_DEVICE_INDEX < chosenDisplayIndex)
 	{
-		DXERR_printf("Using device %u instead of %i.\r\n", gDisplayDeviceIndex, Context.mNumEntries - 1);
-		chosenDisplayIndex = gDisplayDeviceIndex;
+		DXERR_printf("Using device %u instead of %i.\r\n", G_DISPLAY_DEVICE_INDEX, Context.mNumEntries - 1);
+		chosenDisplayIndex = G_DISPLAY_DEVICE_INDEX;
 	}
 
 	Guid = Context.mEntry[chosenDisplayIndex].mGUID;
 	char* pDesc = Context.mEntry[chosenDisplayIndex].pDescription;
 	DXERR_printf("DD Device: %s\n", pDesc);
 
-	if (Context.mNumEntries >= 1)
+	for (i32 i = 0; i < Context.mNumEntries; i++)
 	{
-		i32 entries = Context.mNumEntries;
-		while(entries)
-		{
-			free(Context.mEntry[entries].pDescription);
-			entries--;
-		}
+		free(Context.mEntry[i].pDescription);
 	}
 
-	hr = DirectDrawCreateEx(&Guid, reinterpret_cast<void**>(&lpDD), IID_IDirectDraw7, NULL);
+	hr = DirectDrawCreateEx(&Guid, reinterpret_cast<void**>(&G_LPDD), IID_IDirectDraw7, NULL);
 	D3D_ERROR_LOG_AND_QUIT(hr);
 
 
@@ -1721,175 +1651,137 @@ void initDirectDraw7(HWND hwnd)
 	v117.dwCaps = DDSCAPS_TEXTURE;
 
 	DWORD freeVMem;
-	hr = lpDD->GetAvailableVidMem(&v117, (LPDWORD)&gTotalVideoMemory, &freeVMem);
+	hr = G_LPDD->GetAvailableVidMem(&v117, (LPDWORD)&G_TOTAL_VIDEO_MEMORY, &freeVMem);
 	D3D_ERROR_LOG_AND_QUIT(hr);
 
 	DDDEVICEIDENTIFIER2 v124;
 	memset(&v124, 0, sizeof(v124));
-	hr = lpDD->GetDeviceIdentifier(&v124, 0);
+	hr = G_LPDD->GetDeviceIdentifier(&v124, 0);
 	D3D_ERROR_LOG_AND_QUIT(hr);
 
 
 	DXERR_printf("\t\tVideo Card: %s\r\n", v124.szDescription);
 	if (strstr(v124.szDescription, "Voodoo Rush"))
 	{
-		gTotalVideoMemory *= 2;
+		G_TOTAL_VIDEO_MEMORY *= 2;
 		DXERR_printf("\t\tDoubling Video Mem on %s boards\r\n", "Voodoo Rush");
 	}
-	DXERR_printf("\t\tAvailiable Video Mem: %i\r\n", gTotalVideoMemory);
+	DXERR_printf("\t\tAvailiable Video Mem: %i\r\n", G_TOTAL_VIDEO_MEMORY);
 
 	enumDisplayModes();
 
-	if (!gDxResolutionX && !gDxResolutionY)
+	// Ensure 1920x1080 is available in Settings -> Display for both 16-bit and 32-bit
 	{
-		gDxResolutionX = 640;
-		gDxResolutionY = 480;
-		gGameResolutionX = 640;
-		gGameResolutionY = 480;
+		bool has1080_16 = false, has1080_32 = false;
+		for (i32 i = 0; i < G_DISPLAY_MODE_CONTEXT.mNumEntries; i++)
+		{
+			if (G_DISPLAY_MODE_CONTEXT.mSurfaces[i].dwWidth == 1920 &&
+				G_DISPLAY_MODE_CONTEXT.mSurfaces[i].dwHeight == 1080)
+			{
+				if (G_DISPLAY_MODE_CONTEXT.mSurfaces[i].ddpfPixelFormat.dwRGBBitCount == 16) has1080_16 = true;
+				if (G_DISPLAY_MODE_CONTEXT.mSurfaces[i].ddpfPixelFormat.dwRGBBitCount == 32) has1080_32 = true;
+			}
+		}
+		auto add1080 = [&](u32 bpp) {
+			if (G_DISPLAY_MODE_CONTEXT.mNumEntries >= 64) return;
+			i32 idx = G_DISPLAY_MODE_CONTEXT.mNumEntries++;
+			DDSURFACEDESC2& d = G_DISPLAY_MODE_CONTEXT.mSurfaces[idx];
+			memset(&d, 0, sizeof(d));
+			d.dwSize = sizeof(d);
+			d.dwFlags = DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+			d.dwWidth = 1920;
+			d.dwHeight = 1080;
+			d.ddpfPixelFormat.dwSize = sizeof(DDPIXELFORMAT);
+			d.ddpfPixelFormat.dwFlags = DDPF_RGB;
+			d.ddpfPixelFormat.dwRGBBitCount = bpp;
+			G_DISPLAY_MODE_CONTEXT.mFlags[idx] = 5; // 1 | 4
+		};
+		if (!has1080_16) add1080(16);
+		if (!has1080_32) add1080(32);
 	}
 
-	if (!gColorCount)
-		gColorCount = 16;
-
-	if (gDxOptionRelated)
+	if (!G_DX_RES_X && !G_DX_RES_Y)
 	{
-		hr = lpDD->SetCooperativeLevel(hwnd, DDSCL_NORMAL);
+		G_DX_RES_X = 640;
+		G_DX_RES_Y = 480;
+		G_GAME_RES_X = 640;
+		G_GAME_RES_Y = 480;
+	}
+
+	if (!G_COLOR_COUNT)
+		G_COLOR_COUNT = 16;
+
+	{
+		hr = G_LPDD->SetCooperativeLevel(hwnd, DDSCL_NORMAL);
 		D3D_ERROR_LOG_AND_QUIT(hr);
 
 		struct tagRECT v119;
 		v119.left = 0;
 		v119.top = 0;
-		v119.right = gDxResolutionX;
-		v119.bottom = gDxResolutionY;
+		v119.right = G_DX_RES_X;
+		v119.bottom = G_DX_RES_Y;
 		DWORD WindowLongA = GetWindowLongA(hwnd, -20);
 
 		DWORD v42 = GetWindowLongA(hwnd, -16);
 		AdjustWindowRectEx(&v119, v42, 0, WindowLongA);
 		MoveWindow(hwnd, 0, 0, v119.right - v119.left, v119.bottom - v119.top, 1);
 
-		Point.x = 0;
-		Point.y = 0;
-		ClientToScreen(hwnd, &Point);
+		G_POINT.x = 0;
+		G_POINT.y = 0;
+		ClientToScreen(hwnd, &G_POINT);
 
-		gRect.left = Point.x;
-		gRect.top = Point.y;
-		gRect.right = gDxResolutionX + Point.x;
-		gRect.bottom = gDxResolutionY + Point.y;
+		G_RECT.left = G_POINT.x;
+		G_RECT.top = G_POINT.y;
+		G_RECT.right = G_DX_RES_X + G_POINT.x;
+		G_RECT.bottom = G_DX_RES_Y + G_POINT.y;
 
+		// Use system-memory offscreen surfaces for movie/texture compat while Vulkan owns the HWND swapchain
 		DDSURFACEDESC2 v121;
 		memset(&v121, 0, sizeof(v121));
-		v121.dwSize = sizeof(v121);
-		v121.dwFlags = DDSD_CAPS;
-
-		v121.ddsCaps.dwCaps = DDSCAPS_3DDEVICE | DDSCAPS_PRIMARYSURFACE;
-		hr = lpDD->CreateSurface(&v121, &g_pDDS_SaveScreen, 0);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		memset(&v121, 0, sizeof(v121));
-		v121.dwWidth = gDxResolutionX;
-		v121.dwHeight = gDxResolutionY;
+		v121.dwWidth = G_DX_RES_X;
+		v121.dwHeight = G_DX_RES_Y;
 		v121.dwSize = sizeof(v121);
 		v121.dwFlags = DDSD_WIDTH | DDSD_HEIGHT | DDSD_CAPS;
-		v121.ddsCaps.dwCaps = DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN;
+		v121.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY;
 
-		hr = lpDD->CreateSurface(&v121, &g_pDDS_Scene, 0);
+		hr = G_LPDD->CreateSurface(&v121, &G_PDDS_SAVESCREEN, 0);
 		D3D_ERROR_LOG_AND_QUIT(hr);
 
-		hr = lpDD->CreateClipper(0, &g_pClipper, 0);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		hr = g_pDDS_SaveScreen->SetClipper(g_pClipper);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		hr = g_pClipper->SetHWnd(0, hwnd);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-	}
-	else
-	{
-		hr = lpDD->SetCooperativeLevel(hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN);
-		if (hr != DDERR_EXCLUSIVEMODEALREADYSET)
-		{
-			D3D_ERROR_LOG_AND_QUIT(hr);
-		}
-
-		DXERR_printf("Video Mode %ix%ix%ibpp\r\n", gDxResolutionX, gDxResolutionY, gColorCount);
-		hr = lpDD->SetDisplayMode(gDxResolutionX, gDxResolutionY, gColorCount, 0, 0);
-		if (hr == DDERR_NOEXCLUSIVEMODE)
-		{
-			hr = lpDD->SetCooperativeLevel(hwnd, DDSCL_NORMAL);
-			D3D_ERROR_LOG_AND_QUIT(hr);
-			lpDD->SetCooperativeLevel(hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN);
-			hr = lpDD->SetDisplayMode(gDxResolutionX, gDxResolutionY, gColorCount, 0, 0);
-		}
-
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		DDSURFACEDESC2 v121;
-		memset(&v121, 0, sizeof(v121));
-		v121.dwSize = sizeof(v121);
-		v121.dwFlags = DDSD_BACKBUFFERCOUNT | DDSD_CAPS;
-		v121.ddsCaps.dwCaps =
-			DDSCAPS_3DDEVICE |
-			DDSCAPS_PRIMARYSURFACE |
-			DDSCAPS_FLIP |
-			DDSCAPS_COMPLEX;
-		v121.dwBackBufferCount = 1;
-
-		hr = lpDD->CreateSurface(&v121, &g_pDDS_SaveScreen, 0);
-		D3D_ERROR_LOG_AND_QUIT(hr);
-
-		memset(&v117, 0, sizeof(v117));
-		v117.dwCaps = DDSCAPS_BACKBUFFER;
-
-		hr = g_pDDS_SaveScreen->GetAttachedSurface(&v117, &g_pDDS_Scene);
+		hr = G_LPDD->CreateSurface(&v121, &G_PDDS_SCENE, 0);
 		D3D_ERROR_LOG_AND_QUIT(hr);
 	}
 
 	DDBLTFX v122;
+	memset(&v122, 0, sizeof(v122));
 	v122.dwSize = sizeof(v122);
 	v122.dwFillColor = 0xFF000000;
 
-	if (g_pDDS_SaveScreen)
+	if (G_PDDS_SCENE)
 	{
-		if (gDxOptionRelated)
-		{
-			hr = g_pDDS_SaveScreen->Blt(
-					&gRect,
-					0,
-					0,
-					DDBLT_WAIT | DDBLT_COLORFILL,
-					&v122);
-		}
-		else
-		{
-			hr = g_pDDS_SaveScreen->Blt(
-					0,
-					0,
-					0,
-					DDBLT_WAIT | DDBLT_COLORFILL,
-					&v122);
-		}
-		D3D_ERROR_LOG_AND_QUIT(hr);
-	}
-
-	if (g_pDDS_Scene)
-	{
-		hr = g_pDDS_Scene->Blt(
-				0,
-				0,
-				0,
-				DDBLT_WAIT | DDBLT_COLORFILL,
-				&v122);
-		D3D_ERROR_LOG_AND_QUIT(hr);
+		G_PDDS_SCENE->Blt(0, 0, 0, DDBLT_WAIT | DDBLT_COLORFILL, &v122);
 	}
 
 #endif
 }
 
+// @Bogus
+void patch_DXinit(void)
+{
+	// Hook initDirectDraw7, initDirect3D7, shutdownDirect3D7 for Vulkan + windowed mode
+	PATCH_PUSH_RET(0x004FEDD0, initDirectDraw7);
+	PATCH_PUSH_RET(0x004FE1B0, initDirect3D7);
+	PATCH_PUSH_RET(0x004FD850, shutdownDirect3D7);
+
+	// Keep gRenderTest bit 0 set so WinMain creates a titled 640x480 window
+	// and PCInput uses non-exclusive keyboard/mouse cooperative levels.
+	NOP_MEMORY(0x005159DA, 6);
+	*reinterpret_cast<i32*>(0x02E0988C) = 1;
+}
+
 // @Ok
 INLINE void initDirectInput8(HINSTANCE hInstance)
 {
-#ifdef _WIN32
+/*#ifdef _WIN32
 	HRESULT hr = DirectInput8Create(
 			hInstance,
 			DIRECTINPUT_VERSION,
@@ -1898,7 +1790,7 @@ INLINE void initDirectInput8(HINSTANCE hInstance)
 			0);
 
 	DI_ERROR_LOG_AND_QUIT(hr);
-#endif
+#endif*/
 }
 
 // @Ok
@@ -1910,7 +1802,7 @@ INLINE void initDirectSound8(HWND hwnd)
 			&g_pDS,
 			0);
 
-	hr = g_pDS->SetCooperativeLevel(hwnd, DSSCL_EXCLUSIVE);
+	hr = g_pDS->SetCooperativeLevel(hwnd, DSSCL_PRIORITY);
 	if (hr)
 	{
 		DISPLAY_DS_ERROR(hr);
@@ -1933,13 +1825,19 @@ INLINE void initDirectSound8(HWND hwnd)
 // @MEDIUMTODO
 void shutdownDirect3D7(i32)
 {
-    printf("shutdownDirect3D7(i32)");
+#ifdef _WIN32
+	GetRenderBackend()->Shutdown();
+	G_D3DDEV = 0;
+	if (G_PDDS_SCENE) { G_PDDS_SCENE->Release(); G_PDDS_SCENE = 0; }
+	if (G_PDDS_SAVESCREEN) { G_PDDS_SAVESCREEN->Release(); G_PDDS_SAVESCREEN = 0; }
+	if (G_LPDD) { G_LPDD->Release(); G_LPDD = 0; }
+#endif
 }
 
 // @Ok
 INLINE void shutdownDirectInput8(void)
 {
-#ifdef _WIN32
+/*#ifdef _WIN32
 	if (gDirectInputRelated)
 	{
 		HRESULT hr = gDirectInputRelated->Release();
@@ -1947,7 +1845,7 @@ INLINE void shutdownDirectInput8(void)
 
 		gDirectInputRelated = 0;
 	}
-#endif
+#endif*/
 }
 
 // @Ok

@@ -20,5 +20,7 @@ EXPORT void PCTIMER_Pause(void);
 EXPORT void PCTIMER_Resume(void);
 EXPORT void CALLBACK TimerCallback(UINT,UINT, unsigned long, unsigned long, unsigned long);
 
+void patch_PCTimer(void);
+
 void validate_STimerInfo(void);
 #endif

@@ -851,38 +851,38 @@ void validate_SLight(void)
 // @Bogus
 void patch_CItem(void)
 {
-	PATCH_PUSH_RET(0x00460020, CItem::InitItem);
+	PATCH_PUSH_RET(0x00460020, &CItem::InitItem);
 }
 
 // @Bogus
 void patch_CBody(void)
 {
-	PATCH_PUSH_RET(0x00460570, CBody::KillShadow);
-	PATCH_PUSH_RET(0x00460F90, CBody::InterleaveAI);
-	PATCH_PUSH_RET(0x004603A0, CBody::SquirtAngles);
+	PATCH_PUSH_RET(0x00460570, &CBody::KillShadow);
+	PATCH_PUSH_RET(0x00460F90, &CBody::InterleaveAI);
+	PATCH_PUSH_RET(0x004603A0, &CBody::SquirtAngles);
 
-	PATCH_PUSH_RET(0x00460260, CBody::AttachTo);
-	PATCH_PUSH_RET(0x00460500, CBody::UnSuspend);
+	PATCH_PUSH_RET(0x00460260, &CBody::AttachTo);
+	PATCH_PUSH_RET(0x00460500, &CBody::UnSuspend);
 
-	PATCH_PUSH_RET(0x00460280, CBody::DeleteFrom);
+	PATCH_PUSH_RET(0x00460280, &CBody::DeleteFrom);
 
-	PATCH_PUSH_RET(0x004602F0, CBody::FindBodyByNode);
+	PATCH_PUSH_RET(0x004602F0, &CBody::FindBodyByNode);
 
-	PATCH_PUSH_RET(0x00460330, CBody::SquirtPos);
-	PATCH_PUSH_RET(0x004603D0, CBody::AttachXA);
-	PATCH_PUSH_RET(0x00460440, CBody::Suspend);
+	PATCH_PUSH_RET(0x00460330, &CBody::SquirtPos);
+	PATCH_PUSH_RET(0x004603D0, &CBody::AttachXA);
+	PATCH_PUSH_RET(0x00460440, &CBody::Suspend);
 
-	PATCH_PUSH_RET(0x00460560, CBody::ShadowOn);
-	PATCH_PUSH_RET_POLY(0x004606F0, CBody::Die, "?Die@CBody@@UAEXXZ");
-	PATCH_PUSH_RET(0x00460700, CBody::IsDead);
+	PATCH_PUSH_RET(0x00460560, &CBody::ShadowOn);
+	PATCH_PUSH_RET_POLY(0x004606F0, &CBody::Die, "?Die@CBody@@UAEXXZ");
+	PATCH_PUSH_RET(0x00460700, &CBody::IsDead);
 }
 
 // @Bogus
 void patch_CSuper(void)
 {
-	PATCH_PUSH_RET(0x00460BC0, CSuper::OutlineOff);
-	PATCH_PUSH_RET(0x00460BD0, CSuper::SetOutlineSemiTransparent);
-	PATCH_PUSH_RET(0x00460BE0, CSuper::SetOutlineRGB);
-	PATCH_PUSH_RET(0x00460D00, CSuper::CycleAnim);
-	PATCH_PUSH_RET(0x00460E80, CSuper::ApplyPose);
+	PATCH_PUSH_RET(0x00460BC0, &CSuper::OutlineOff);
+	PATCH_PUSH_RET(0x00460BD0, &CSuper::SetOutlineSemiTransparent);
+	PATCH_PUSH_RET(0x00460BE0, &CSuper::SetOutlineRGB);
+	PATCH_PUSH_RET(0x00460D00, &CSuper::CycleAnim);
+	PATCH_PUSH_RET(0x00460E80, &CSuper::ApplyPose);
 }

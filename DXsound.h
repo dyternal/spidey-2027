@@ -113,6 +113,8 @@ EXPORT void stateLog(char const *,...);
 EXPORT void gsub_514ED0(void);
 EXPORT void DXPOLY_SetAddressUAndV(DWORD, DWORD);
 
+void patch_DXPOLY(void);
+
 EXPORT extern LPDIRECTINPUT8 g_pDI;
 
 void validate_DXsound(void);

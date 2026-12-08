@@ -8,8 +8,6 @@ A custom C++ hook library (`spider.dll`) and launcher project aimed at modernizi
 * **Modernized Input System (`PCInput`):**
   * Replaces legacy DirectInput 7 polling with native Win32 keyboard/mouse handling and modern controller support.
   * Hooks core engine input routines (`PCINPUT_GetMappedStates`, `PCINPUT_IsKeyPressed`, `PCINPUT_IsControllerButtonPressed`, `PCINPUT_UpdateMouse`) via memory signatures and function redirection (`PATCH_PUSH_RET`).
-  * Full support for intro video skipping, shell menu navigation, and in-game character controls.
-* **Alt+Tab & Focus Stability:** Resolves legacy exclusive fullscreen lockups, allowing seamless Alt+Tab window switching during intro cutscenes, menus, and active 3D gameplay.
 
 ## Architecture Overview
 
@@ -30,5 +28,4 @@ The project operates as a hybrid hook layer injected into the original `SpideyPC
 ### Build Steps
 1. Clone the repository:
    ```bash
-   git clone [https://github.com/](https://github.com/)<your-username>/spidey-2027.git
-   cd spidey-2027
+   git clone https://github.com/dyternal/spidey-2027.git

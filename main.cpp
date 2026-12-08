@@ -641,43 +641,11 @@ void game_patches(void)
 	patch_DXPOLY();
 	patch_PCTimer();
 	patch_PCInput();
+	patch_PCShell();
 
 	// PKR_LockFile (0x00518883) opens PKR files with "rb+" (0x00569920), which fails
 	// with sharing violations when another read handle is open, leaving fp == NULL.
 	*reinterpret_cast<char*>(0x00569922) = '\0';
-
-	//PATCH_CALL(0x004707BE, my_video_player);
-
-/*	patch_alloc();
-
-	patch_mem();
-	patch_utils();
-	patch_ps2funcs();
-
-	patch_pkr();
-	patch_pcdcMem();
-	patch_pack();
-	patch_vram();
-
-	patch_CItem();
-	patch_CBody();
-
-	patch_spool();
-	patch_trig();
-	patch_pctex();
-	patch_dcfileio();
-	patch_PCMovie();
-
-	patch_flash();
-	patch_pshell();
-	patch_FontTools();
-	patch_mess();
-	patch_m3dcolij();
-	patch_CSuper();
-	patch_ps2m3d();
-	patch_m3dutils();
-	patch_CBit();
-	patch_CFT4Bit();*/
 }
 
 // @Bogus
@@ -797,19 +765,12 @@ BOOL WINAPI DllMain(
 				break;
 			}
 
-			//AllocConsole();
-			//SetConsoleTitle("spidey-decomp - " RUNTIME_VERSION);
-			//freopen("CONOUT$", "w", stdout);
-
     		bink_dll = hinstDLL;
-
 
 			puts("spidey-decomp starting " RUNTIME_VERSION);
 
 			AddVectoredExceptionHandler(1, SpideyCrashHandler);
 
-			// Bypass runtime_assertions() on game attach to avoid unnecessary startup overhead;
-			// run_assertions() remains exported for tobey_validator.exe.
 			runtime_patches();
 
             break;

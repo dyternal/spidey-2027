@@ -34,6 +34,7 @@ EXPORT void initActionMaps(void);
 EXPORT void processControllerScreen(void);
 EXPORT void resetActionMaps(bool);
 
+void patch_PCShell(void);
 void validate_SActionMap(void);
 
 #endif

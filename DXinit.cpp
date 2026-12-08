@@ -14,6 +14,8 @@
 #include <cstring>
 #include <cstdlib>
 
+#include "DisplayConfig.h"
+
 #ifndef DS_INCOMPLETE
 #define DS_INCOMPLETE MAKE_HRESULT(0, 0x878, 20) // 0x08780014
 #endif
@@ -450,10 +452,29 @@ u8 DXINIT_GetPrevResolution(
 	return v13;
 }
 
-// @MEDIUMTODO
-void DXINIT_SetDisplayOptions(u32,u32,u32,i32,i32)
+// @Ok
+void DXINIT_SetDisplayOptions(u32 width, u32 height, u32 bpp, i32, i32)
 {
-    printf("DXINIT_SetDisplayOptions(u32,u32,u32,i32,i32)");
+#ifdef _WIN32
+	if (width > 0 && height > 0)
+	{
+		G_DX_RES_X = width;
+		G_DX_RES_Y = height;
+		G_GAME_RES_X = width;
+		G_GAME_RES_Y = height;
+	}
+	if (bpp > 0)
+	{
+		G_COLOR_COUNT = bpp;
+	}
+
+	HWND hwnd = *reinterpret_cast<HWND*>(0x006B58D0);
+	if (!hwnd) hwnd = gDxHwnd;
+	if (hwnd)
+	{
+		ApplyDisplayMode(hwnd, gDisplayMode, G_DX_RES_X, G_DX_RES_Y);
+	}
+#endif
 }
 
 // @Ok
@@ -621,7 +642,7 @@ HRESULT WINAPI MyD3DEnumCallback(
 void displayD3DError(long error, char* file, i32 line)
 {
 #ifdef _WIN32
-	char* msg;
+	const char* msg;
 
 	switch (error)
 	{
@@ -1170,7 +1191,8 @@ void displayD3DError(long error, char* file, i32 line)
 void displayDIError(HRESULT error, char* file, i32 line)
 {
 #ifdef _WIN32
-	char* msg;
+	// Yeni:
+	const char* msg;
 
 	switch (error)
 	{
@@ -1308,7 +1330,7 @@ void displayDIError(HRESULT error, char* file, i32 line)
 void displayDSError(long error, char* file, i32 line)
 {
 #ifdef _WIN32
-	char* msg;
+	const char* msg;
 
 	switch (error)
 	{
@@ -1494,21 +1516,6 @@ INLINE char* getNextNumber(
 		DoAssert(cur >= '0' && cur <= '9', "found non-digit when reading a decimal number!");
 		cur = a1[1];
 	}
-	
-	/*
-	while (1)
-	{
-		orig = *a1;
-
-		if (*a1 <= ' ')
-		{
-			break;
-		}
-
-		//DoAssert(orig >= '0' && orig <= '9', "found non-digit when reading a decimal number!");
-		a1++;
-	}
-	*/
 
 	char bkup = *a1;
 	*a1 = 0;
@@ -1715,16 +1722,7 @@ void initDirectDraw7(HWND hwnd)
 		hr = G_LPDD->SetCooperativeLevel(hwnd, DDSCL_NORMAL);
 		D3D_ERROR_LOG_AND_QUIT(hr);
 
-		struct tagRECT v119;
-		v119.left = 0;
-		v119.top = 0;
-		v119.right = G_DX_RES_X;
-		v119.bottom = G_DX_RES_Y;
-		DWORD WindowLongA = GetWindowLongA(hwnd, -20);
-
-		DWORD v42 = GetWindowLongA(hwnd, -16);
-		AdjustWindowRectEx(&v119, v42, 0, WindowLongA);
-		MoveWindow(hwnd, 0, 0, v119.right - v119.left, v119.bottom - v119.top, 1);
+		ApplyDisplayMode(hwnd, gDisplayMode, G_DX_RES_X, G_DX_RES_Y);
 
 		G_POINT.x = 0;
 		G_POINT.y = 0;
@@ -1771,26 +1769,19 @@ void patch_DXinit(void)
 	PATCH_PUSH_RET(0x004FEDD0, initDirectDraw7);
 	PATCH_PUSH_RET(0x004FE1B0, initDirect3D7);
 	PATCH_PUSH_RET(0x004FD850, shutdownDirect3D7);
+	PATCH_PUSH_RET(0x004FF710, DXINIT_SetDisplayOptions);
 
 	// Keep gRenderTest bit 0 set so WinMain creates a titled 640x480 window
 	// and PCInput uses non-exclusive keyboard/mouse cooperative levels.
 	NOP_MEMORY(0x005159DA, 6);
 	*reinterpret_cast<i32*>(0x02E0988C) = 1;
+
+	LoadDisplayConfig();
 }
 
 // @Ok
 INLINE void initDirectInput8(HINSTANCE hInstance)
 {
-/*#ifdef _WIN32
-	HRESULT hr = DirectInput8Create(
-			hInstance,
-			DIRECTINPUT_VERSION,
-			IID_IDirectInput8,
-			reinterpret_cast<void**>(&gDirectInputRelated),
-			0);
-
-	DI_ERROR_LOG_AND_QUIT(hr);
-#endif*/
 }
 
 // @Ok
@@ -1837,15 +1828,6 @@ void shutdownDirect3D7(i32)
 // @Ok
 INLINE void shutdownDirectInput8(void)
 {
-/*#ifdef _WIN32
-	if (gDirectInputRelated)
-	{
-		HRESULT hr = gDirectInputRelated->Release();
-		DI_ERROR_LOG_AND_QUIT(hr);
-
-		gDirectInputRelated = 0;
-	}
-#endif*/
 }
 
 // @Ok

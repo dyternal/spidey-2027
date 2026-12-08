@@ -280,26 +280,6 @@ void PCINPUT_GetMappedStates(u32* a1, u32* a2)
 		}
 	}
 	// Ekrana anlik test yazisi bas (Enter = 0x1000)
-	if (*a1 & 0x1000)
-	{
-		HWND hw = *reinterpret_cast<HWND*>(0x006B58D0);
-		if (!hw) hw = gHwnd;
-		if (hw)
-		{
-			HDC hdc = GetDC(hw);
-			if (hdc)
-			{
-				RECT rc;
-				GetClientRect(hw, &rc);
-				SetBkMode(hdc, OPAQUE);
-				SetBkColor(hdc, RGB(0, 0, 0));
-				SetTextColor(hdc, RGB(0, 255, 0));
-				const char* msg = "  ENTER PRESSED! (0x1000)  ";
-				TextOutA(hdc, (rc.right / 2) - 90, rc.bottom / 2, msg, (int)strlen(msg));
-				ReleaseDC(hw, hdc);
-			}
-		}
-	}
 }
 
 void PCINPUT_GetMouseHotspotPosition(i32* a1, i32* a2)

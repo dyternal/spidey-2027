@@ -4,10 +4,16 @@
 #include "SpideyDX.h"
 #include "front.h"
 #include "DXsound.h"
+#include "DXinit.h"
 #include "pshell.h"
 #include "PCGfx.h"
 #include "shell.h"
+#include "DisplayConfig.h"
+#include "my_patch.h"
+#include "mess.h"
+#include "ps2lowsfx.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include "validate.h"
@@ -65,10 +71,272 @@ void PCSHELL_DoControllerConfig(bool)
     printf("PCSHELL_DoControllerConfig(bool)");
 }
 
-// @MEDIUMTODO
+// @Ok
 void PCSHELL_DoDisplayOptions(void)
 {
-    printf("PCSHELL_DoDisplayOptions(void)");
+#ifdef _WIN32
+	typedef void (__cdecl* Fn_Void)(void);
+	typedef void (__cdecl* Fn_BeginScene)(u32, i32);
+	typedef void (__cdecl* Fn_EndScene)(i32);
+	typedef void (__cdecl* Fn_DrawHighlight)(i32, i32, i32, i32);
+	typedef i32  (__cdecl* Fn_DrawMenuBox)(i32, i32, i32, i32, i32, i32, i32, i32);
+
+	auto Exe_BeginScene     = reinterpret_cast<Fn_BeginScene>(0x00505E00);
+	auto Exe_EndScene       = reinterpret_cast<Fn_EndScene>(0x00506160);
+	auto Exe_NormalFont     = reinterpret_cast<Fn_Void>(0x00430880);
+	auto Exe_DrawBackground = reinterpret_cast<Fn_Void>(0x0048DA90);
+	auto Exe_DrawMenuBox    = reinterpret_cast<Fn_DrawMenuBox>(0x0047A570);
+	auto Exe_DrawHighlight  = reinterpret_cast<Fn_DrawHighlight>(0x0047A590);
+
+	u32* pResX         = reinterpret_cast<u32*>(0x006B78E4);
+	u32* pResY         = reinterpret_cast<u32*>(0x006B78E8);
+	u32* pBpp          = reinterpret_cast<u32*>(0x006B78EC);
+	u8*  pSceneRelated = reinterpret_cast<u8*>(0x00AC08C4);
+
+	if (*pSceneRelated)
+	{
+		Exe_EndScene(1);
+	}
+
+	// Sistemdeki gecerli ekran cozunurluklerini topla
+	struct ResItem { u32 w; u32 h; };
+	ResItem resList[64];
+	i32 resCount = 0;
+
+	u32 maxW = (u32)GetSystemMetrics(SM_CXSCREEN);
+	u32 maxH = (u32)GetSystemMetrics(SM_CYSCREEN);
+
+	DEVMODEA dm;
+	memset(&dm, 0, sizeof(dm));
+	dm.dmSize = sizeof(dm);
+	for (DWORD modeIdx = 0; EnumDisplaySettingsA(NULL, modeIdx, &dm); modeIdx++)
+	{
+		if (dm.dmPelsWidth < 640 || dm.dmPelsHeight < 480)
+			continue;
+		if (dm.dmPelsWidth > maxW || dm.dmPelsHeight > maxH)
+			continue;
+
+		bool exists = false;
+		for (i32 j = 0; j < resCount; j++)
+		{
+			if (resList[j].w == dm.dmPelsWidth && resList[j].h == dm.dmPelsHeight)
+			{
+				exists = true;
+				break;
+			}
+		}
+		if (!exists && resCount < 64)
+		{
+			resList[resCount].w = dm.dmPelsWidth;
+			resList[resCount].h = dm.dmPelsHeight;
+			resCount++;
+		}
+	}
+
+	if (resCount == 0)
+	{
+		resList[0] = { 640, 480 };
+		resList[1] = { 800, 600 };
+		resList[2] = { 1024, 768 };
+		resList[3] = { 1280, 720 };
+		resList[4] = { 1920, 1080 };
+		resCount = 5;
+	}
+
+	// Cozunurlukleri kucukten buyuge sirala
+	for (i32 a = 0; a < resCount - 1; a++)
+	{
+		for (i32 b = a + 1; b < resCount; b++)
+		{
+			if (resList[b].w < resList[a].w || (resList[b].w == resList[a].w && resList[b].h < resList[a].h))
+			{
+				ResItem tmp = resList[a];
+				resList[a] = resList[b];
+				resList[b] = tmp;
+			}
+		}
+	}
+
+	u32 curW   = (*pResX) ? *pResX : 640;
+	u32 curH   = (*pResY) ? *pResY : 480;
+	u32 curBpp = (*pBpp)  ? *pBpp  : 32;
+
+	i32 resIdx = 0;
+	for (i32 i = 0; i < resCount; i++)
+	{
+		if (resList[i].w == curW && resList[i].h == curH)
+		{
+			resIdx = i;
+			break;
+		}
+	}
+
+	i32 pendingMode = gDisplayMode;
+	i32 selectedLine = 0;
+	const i32 kNumLines = 4;
+
+	i32 titleX = -80;
+	const i32 targetTitleX = 148;
+
+	char lines[4][64];
+	const char* descriptions[4] =
+	{
+		"change screen resolution",
+		"change color depth",
+		"change display mode",
+		"apply and save settings"
+	};
+
+	bool prevUp    = (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
+	bool prevDown  = (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
+	bool prevLeft  = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
+	bool prevRight = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
+	bool prevOk    = true;
+	bool prevEsc   = true;
+
+	while (true)
+	{
+		// Windows mesaj kuyrugunu bosalt ("Yanit Vermiyor" hatasini onler)
+		MSG msg;
+		while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE))
+		{
+			TranslateMessage(&msg);
+			DispatchMessageA(&msg);
+		}
+		Sleep(10);
+
+		bool curUp    = (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
+		bool curDown  = (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
+		bool curLeft  = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
+		bool curRight = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
+		bool curOk    = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0 || (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+		bool curEsc   = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+
+		bool upPressed    = curUp && !prevUp;
+		bool downPressed  = curDown && !prevDown;
+		bool leftPressed  = curLeft && !prevLeft;
+		bool rightPressed = curRight && !prevRight;
+		bool okPressed    = curOk && !prevOk;
+		bool backPressed  = curEsc && !prevEsc;
+
+		prevUp    = curUp;
+		prevDown  = curDown;
+		prevLeft  = curLeft;
+		prevRight = curRight;
+		prevOk    = curOk;
+		prevEsc   = curEsc;
+
+		if (upPressed)
+		{
+			selectedLine = (selectedLine + kNumLines - 1) % kNumLines;
+			SFX_Play(0x1D, 0x1800, 0);
+		}
+
+		if (downPressed)
+		{
+			selectedLine = (selectedLine + 1) % kNumLines;
+			SFX_Play(0x1D, 0x1800, 0);
+		}
+
+		if (leftPressed || rightPressed || (okPressed && selectedLine < 3))
+		{
+			bool next = rightPressed || okPressed;
+			if (selectedLine == 0)
+			{
+				resIdx = next ? ((resIdx + 1) % resCount) : ((resIdx + resCount - 1) % resCount);
+				curW = resList[resIdx].w;
+				curH = resList[resIdx].h;
+			}
+			else if (selectedLine == 1)
+			{
+				curBpp = (curBpp == 32) ? 16 : 32;
+			}
+			else if (selectedLine == 2)
+			{
+				pendingMode = next ? ((pendingMode + 1) % 3) : ((pendingMode + 2) % 3);
+			}
+			SFX_Play(0x1D, 0x2000, 0);
+		}
+
+		if (okPressed && selectedLine == 3)
+		{
+			SFX_Play(0x1D, 0x2000, 0);
+			gDisplayMode = pendingMode;
+			SaveDisplayConfig();
+			DXINIT_SetDisplayOptions(curW, curH, curBpp, 0, 0);
+			break;
+		}
+
+		if (backPressed)
+		{
+			SFX_Play(0x23, 0x2000, 0);
+			break;
+		}
+
+		if (titleX < targetTitleX)
+			titleX = PShell_MoveTowards(titleX, targetTitleX);
+
+		sprintf_s(lines[0], "resolution: %ux%u", curW, curH);
+		sprintf_s(lines[1], "color depth: %u bit", curBpp);
+		sprintf_s(lines[2], "display mode: %s", GetDisplayModeLabel(pendingMode));
+		sprintf_s(lines[3], "done");
+
+		if (!*pSceneRelated)
+			Exe_BeginScene(1u, -1);
+
+		// 1. Arka plan (koyu mor arka plan dokusu)
+		Exe_NormalFont();
+		Exe_DrawBackground();
+		
+
+		Mess_SetSort(0);
+
+		// 3. Sol ust baslik ve mavi parilti bari (0x0047A590)
+		PShell_BigFont();
+		Mess_SetTextJustify(0);
+		Mess_SetRGB(0x80, 0x80, 0x80, 0);
+		Mess_SetRGBBottom(69, 60, 107);
+		Mess_DrawText(titleX, 25, "display options", 0, 0x1000);
+		i32 highlightW = 150 + titleX + Mess_TextWidth("display options") / 2;
+		Exe_DrawHighlight(0, 4, highlightW, 29);
+
+		// 4. Menu satirlari
+		PShell_NormalFont();
+		Mess_SetTextJustify(0);
+
+		for (i32 i = 0; i < kNumLines; i++)
+		{
+			if (i == selectedLine)
+			{
+				Mess_SetScale(295);
+				Mess_SetRGB(0x80, 0x80, 0x80, 0);
+				Mess_SetRGBBottom(69, 60, 107);
+			}
+			else
+			{
+				Mess_SetScale(235);
+				Mess_SetRGB(69, 60, 107, 0);
+				Mess_SetRGBBottom(40, 35, 62);
+			}
+
+			i32 yPos = 88 + (i * 19);
+			Mess_DrawText(256, yPos, lines[i], 0, 0x1000);
+		}
+
+		// 5. Alt aciklama satiri
+		PShell_NormalFont();
+		Mess_SetScale(225);
+		Mess_SetTextJustify(0);
+		Mess_SetRGB(69, 60, 107, 0);
+		Mess_SetRGBBottom(40, 35, 62);
+		Mess_DrawText(256, 185, descriptions[selectedLine], 0, 0x1000);
+
+		Mess_SetScale(256);
+
+		if (*pSceneRelated)
+			Exe_EndScene(1);
+	}
+#endif
 }
 
 // @Ok
@@ -270,8 +538,6 @@ void initActionMaps(void)
 	}
 
 	gControllerMenu->AddEntry("restore default settings");
-	//@FIXME: figure out the string
-	//gControllerMenuTwo->AddEntry("");
 }
 
 // @MEDIUMTODO
@@ -300,6 +566,12 @@ void resetActionMaps(bool a1)
 	
 	gControllerMenuTwo->mLine = a1 != 0 ? 0 : 4;
 	gControllerMenu->mLine = gControllerMenuTwo->mLine;
+}
+
+void patch_PCShell(void)
+{
+	// Hook PCSHELL_DoDisplayOptions in SpideyPC.exe
+	PATCH_PUSH_RET(0x0050D9B0, PCSHELL_DoDisplayOptions);
 }
 
 void validate_SActionMap(void)

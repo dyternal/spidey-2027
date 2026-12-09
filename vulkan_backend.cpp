@@ -3,6 +3,7 @@
 #include "DXsound.h"
 #include "spv_shaders.h"
 #include <ddraw.h>
+#include "SpideyUI.h"
 #include <cstring>
 #include <cstdio>
 
@@ -527,6 +528,8 @@ void VulkanBackend::Shutdown()
 	};
 	destroyTex(m_whiteTex);
 	destroyTex(m_fontTex);
+	destroyTex(m_uiFontNormal); 
+	destroyTex(m_uiFontBig);
 	destroyTex(m_movieTex);
 
 	if (m_stagingBuf) { pfn_vkDestroyBuffer(m_device, m_stagingBuf, 0); m_stagingBuf = 0; }
@@ -1131,6 +1134,95 @@ void VulkanBackend::BeginScene(u32 clearColor, f32 clearDepth, bool clearZ)
 	}
 }
 
+void VulkanBackend::AppendSpideyUI(std::vector<VkVertex>& verts, std::vector<DrawBatch>& batches)
+{
+	auto syncUiFont = [&](bool isBig, VkTexEntry& targetTex) {
+		const u8* rgba = nullptr;
+		u32 w = 0, h = 0;
+		if (SpideyUI::ConsumePendingFontAtlas(isBig, rgba, w, h))
+		{
+			pfn_vkDeviceWaitIdle(m_device);
+			if (targetTex.view) pfn_vkDestroyImageView(m_device, targetTex.view, 0);
+			if (targetTex.image) pfn_vkDestroyImage(m_device, targetTex.image, 0);
+			if (targetTex.memory) pfn_vkFreeMemory(m_device, targetTex.memory, 0);
+			memset(&targetTex, 0, sizeof(targetTex));
+			if (CreateImage2D(w, h, VK_FORMAT_R8G8B8A8_UNORM,
+				VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+				targetTex.image, targetTex.memory))
+			{
+				targetTex.view = CreateImageView2D(targetTex.image, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+				targetTex.width = w;
+				targetTex.height = h;
+				UploadRGBA8(targetTex.image, w, h, rgba);
+			}
+		}
+	};
+	syncUiFont(false, m_uiFontNormal);
+	syncUiFont(true, m_uiFontBig);
+
+	if (!SpideyUI::HasActiveFrame())
+		return;
+
+	const auto& cmds = SpideyUI::GetDrawCommands();
+	if (cmds.empty())
+		return;
+
+	for (const auto& cmd : cmds)
+	{
+		if (verts.size() + 6 >= MAX_VERTICES)
+			break;
+
+		u32 bm = (cmd.blend == SpideyUI::BlendMode::Additive) ? 2 : 1;
+		u32 pipeKey = (bm & 7) | (0 << 3) | (0 << 4) | (VK_COMPARE_OP_ALWAYS << 5);
+
+		VkTexEntry* tex = &m_whiteTex;
+		u32 sidx = 1 | 2 | 4; // Linear filtre + Clamp U/V
+
+		if (cmd.texType == SpideyUI::BuiltinTex::FontBig)
+		{
+			sidx = 1 | 2 | 4; // HD TrueType atlas icin yumusak kenar filtreleme
+			if (cmd.customSurfaceKey)
+				tex = GetOrCreateTexture(cmd.customSurfaceKey);
+			else
+				tex = m_uiFontBig.view ? &m_uiFontBig : &m_fontTex;
+		}
+		else if (cmd.texType == SpideyUI::BuiltinTex::FontMain)
+		{
+			sidx = 1 | 2 | 4; // HD TrueType atlas icin yumusak kenar filtreleme
+			if (cmd.customSurfaceKey)
+				tex = GetOrCreateTexture(cmd.customSurfaceKey);
+			else
+				tex = m_uiFontNormal.view ? &m_uiFontNormal : &m_fontTex;
+		}
+		else if (cmd.texType == SpideyUI::BuiltinTex::CustomSurface && cmd.customSurfaceKey)
+		{
+			tex = GetOrCreateTexture(cmd.customSurfaceKey);
+		}
+
+		u32 firstV = (u32)verts.size();
+		VkVertex v0 = { cmd.x0, cmd.y0, 0.0f, 1.0f, cmd.colTL, cmd.u0, cmd.v0 };
+		VkVertex v1 = { cmd.x1, cmd.y0, 0.0f, 1.0f, cmd.colTR, cmd.u1, cmd.v0 };
+		VkVertex v2 = { cmd.x1, cmd.y1, 0.0f, 1.0f, cmd.colBR, cmd.u1, cmd.v1 };
+		VkVertex v3 = { cmd.x0, cmd.y1, 0.0f, 1.0f, cmd.colBL, cmd.u0, cmd.v1 };
+
+		verts.push_back(v0); verts.push_back(v1); verts.push_back(v2);
+		verts.push_back(v0); verts.push_back(v2); verts.push_back(v3);
+
+		if (!batches.empty())
+		{
+			DrawBatch& last = batches.back();
+			if (last.pipeKey == pipeKey && last.tex == tex && last.samplerIdx == sidx && last.alphaTest == 0.0f)
+			{
+				last.vertexCount += 6;
+				continue;
+			}
+		}
+
+		DrawBatch nb = { firstV, 6, pipeKey, tex, sidx, 0.0f };
+		batches.push_back(nb);
+	}
+}
+
 void VulkanBackend::AppendOverlayText(std::vector<VkVertex>& verts, std::vector<DrawBatch>& batches)
 {
 	const char* text = "IN DEVELOPMENT BY DYTERNAL - SPIDEY 2027";
@@ -1176,6 +1268,8 @@ void VulkanBackend::AppendOverlayText(std::vector<VkVertex>& verts, std::vector<
 	b.alphaTest = 1.0f;
 	batches.push_back(b);
 }
+
+
 
 void VulkanBackend::EndScene(DXPOLY** sceneBuffer, i32 numBuckets, i32 hudOffset, bool zEnabled)
 {
@@ -1269,6 +1363,7 @@ void VulkanBackend::Flip(void* fallbackSceneSurface)
 	if (!m_initialized) return;
 	if (m_sceneRenderedThisFrame)
 	{
+		AppendSpideyUI(m_frameVerts, m_frameBatches);
 		AppendOverlayText(m_frameVerts, m_frameBatches);
 		PresentFrame(m_frameVerts, m_frameBatches, m_clearColor, m_clearDepth, m_clearZ);
 		m_frameVerts.clear();

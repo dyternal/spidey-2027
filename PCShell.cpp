@@ -12,6 +12,8 @@
 #include "my_patch.h"
 #include "mess.h"
 #include "ps2lowsfx.h"
+#include "SpideyUI.h"
+#include "SpideyUIFontAdapter.h"
 
 #include <cstdio>
 #include <cstring>
@@ -72,21 +74,18 @@ void PCSHELL_DoControllerConfig(bool)
 }
 
 // @Ok
+// @Ok
 void PCSHELL_DoDisplayOptions(void)
 {
 #ifdef _WIN32
 	typedef void (__cdecl* Fn_Void)(void);
 	typedef void (__cdecl* Fn_BeginScene)(u32, i32);
 	typedef void (__cdecl* Fn_EndScene)(i32);
-	typedef void (__cdecl* Fn_DrawHighlight)(i32, i32, i32, i32);
-	typedef i32  (__cdecl* Fn_DrawMenuBox)(i32, i32, i32, i32, i32, i32, i32, i32);
 
 	auto Exe_BeginScene     = reinterpret_cast<Fn_BeginScene>(0x00505E00);
 	auto Exe_EndScene       = reinterpret_cast<Fn_EndScene>(0x00506160);
 	auto Exe_NormalFont     = reinterpret_cast<Fn_Void>(0x00430880);
 	auto Exe_DrawBackground = reinterpret_cast<Fn_Void>(0x0048DA90);
-	auto Exe_DrawMenuBox    = reinterpret_cast<Fn_DrawMenuBox>(0x0047A570);
-	auto Exe_DrawHighlight  = reinterpret_cast<Fn_DrawHighlight>(0x0047A590);
 
 	u32* pResX         = reinterpret_cast<u32*>(0x006B78E4);
 	u32* pResY         = reinterpret_cast<u32*>(0x006B78E8);
@@ -97,6 +96,13 @@ void PCSHELL_DoDisplayOptions(void)
 	{
 		Exe_EndScene(1);
 	}
+
+	// UI Framework ve orijinal oyun fontlarini hazirla
+	SpideyUI::Init();
+	SpideyUI::EnsureGameFontsLoaded();
+	SpideyUI::SetSfxCallback([](u32 sfxId, u32 vol, i32 pan) {
+		SFX_Play(sfxId, vol, pan);
+	});
 
 	// Sistemdeki gecerli ekran cozunurluklerini topla
 	struct ResItem { u32 w; u32 h; };
@@ -143,7 +149,6 @@ void PCSHELL_DoDisplayOptions(void)
 		resCount = 5;
 	}
 
-	// Cozunurlukleri kucukten buyuge sirala
 	for (i32 a = 0; a < resCount - 1; a++)
 	{
 		for (i32 b = a + 1; b < resCount; b++)
@@ -175,163 +180,107 @@ void PCSHELL_DoDisplayOptions(void)
 	i32 selectedLine = 0;
 	const i32 kNumLines = 4;
 
-	i32 titleX = -80;
-	const i32 targetTitleX = 148;
+	f32 titleX = -120.0f;
+	const f32 targetTitleX = 36.0f;
+	DWORD lastTick = GetTickCount();
 
-	char lines[4][64];
-	const char* descriptions[4] =
-	{
-		"change screen resolution",
-		"change color depth",
-		"change display mode",
-		"apply and save settings"
-	};
-
-	bool prevUp    = (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
-	bool prevDown  = (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
-	bool prevLeft  = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
-	bool prevRight = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
-	bool prevOk    = true;
-	bool prevEsc   = true;
+	// Giris tuslari basili kaldiysa ilk karede tetiklenmesini engelle
+	SpideyUI::BeginFrame(
+		gDxResolutionX ? gDxResolutionX : 640,
+		gDxResolutionY ? gDxResolutionY : 480,
+		0.016f);
+	SpideyUI::EndFrame();
 
 	while (true)
 	{
-		// Windows mesaj kuyrugunu bosalt ("Yanit Vermiyor" hatasini onler)
 		MSG msg;
 		while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE))
 		{
 			TranslateMessage(&msg);
 			DispatchMessageA(&msg);
 		}
-		Sleep(10);
+		Sleep(8);
 
-		bool curUp    = (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
-		bool curDown  = (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
-		bool curLeft  = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
-		bool curRight = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
-		bool curOk    = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0 || (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
-		bool curEsc   = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+		DWORD nowTick = GetTickCount();
+		f32 dt = (f32)(nowTick - lastTick) / 1000.0f;
+		lastTick = nowTick;
 
-		bool upPressed    = curUp && !prevUp;
-		bool downPressed  = curDown && !prevDown;
-		bool leftPressed  = curLeft && !prevLeft;
-		bool rightPressed = curRight && !prevRight;
-		bool okPressed    = curOk && !prevOk;
-		bool backPressed  = curEsc && !prevEsc;
+		u32 scrW = (*pResX > 0) ? *pResX : (gDxResolutionX ? (u32)gDxResolutionX : 640);
+		u32 scrH = (*pResY > 0) ? *pResY : (gDxResolutionY ? (u32)gDxResolutionY : 480);
 
-		prevUp    = curUp;
-		prevDown  = curDown;
-		prevLeft  = curLeft;
-		prevRight = curRight;
-		prevOk    = curOk;
-		prevEsc   = curEsc;
+		SpideyUI::BeginFrame(scrW, scrH, dt);
+		const SpideyUI::InputState& in = SpideyUI::GetInput();
 
-		if (upPressed)
+		if (in.upPressed)
 		{
 			selectedLine = (selectedLine + kNumLines - 1) % kNumLines;
 			SFX_Play(0x1D, 0x1800, 0);
 		}
 
-		if (downPressed)
+		if (in.downPressed)
 		{
 			selectedLine = (selectedLine + 1) % kNumLines;
 			SFX_Play(0x1D, 0x1800, 0);
 		}
 
-		if (leftPressed || rightPressed || (okPressed && selectedLine < 3))
-		{
-			bool next = rightPressed || okPressed;
-			if (selectedLine == 0)
-			{
-				resIdx = next ? ((resIdx + 1) % resCount) : ((resIdx + resCount - 1) % resCount);
-				curW = resList[resIdx].w;
-				curH = resList[resIdx].h;
-			}
-			else if (selectedLine == 1)
-			{
-				curBpp = (curBpp == 32) ? 16 : 32;
-			}
-			else if (selectedLine == 2)
-			{
-				pendingMode = next ? ((pendingMode + 1) % 3) : ((pendingMode + 2) % 3);
-			}
-			SFX_Play(0x1D, 0x2000, 0);
-		}
-
-		if (okPressed && selectedLine == 3)
-		{
-			SFX_Play(0x1D, 0x2000, 0);
-			gDisplayMode = pendingMode;
-			SaveDisplayConfig();
-			DXINIT_SetDisplayOptions(curW, curH, curBpp, 0, 0);
-			break;
-		}
-
-		if (backPressed)
+		if (in.backPressed || in.mouseRightClicked)
 		{
 			SFX_Play(0x23, 0x2000, 0);
+			SpideyUI::Shutdown();
 			break;
 		}
 
-		if (titleX < targetTitleX)
-			titleX = PShell_MoveTowards(titleX, targetTitleX);
+		// 1. Ust baslik cubugu ve sol ust mavi parilti seridi
+		SpideyUI::DrawTitleBar("Display Options", titleX, targetTitleX, 20.0f);
 
-		sprintf_s(lines[0], "resolution: %ux%u", curW, curH);
-		sprintf_s(lines[1], "color depth: %u bit", curBpp);
-		sprintf_s(lines[2], "display mode: %s", GetDisplayModeLabel(pendingMode));
-		sprintf_s(lines[3], "done");
+		// 2. Orta kisimdaki yari saydam lacivert panel ve cift cizgili cerceve
+		SpideyUI::DrawMenuPanel(72.0f, 94.0f);
 
+		// 3. Secenek satirlari
+		char resBuf[32];
+		char bppBuf[32];
+		sprintf_s(resBuf, "%ux%u", curW, curH);
+		sprintf_s(bppBuf, "%u bit", curBpp);
+
+		i32 delta = 0;
+		if (SpideyUI::OptionCycle(0, selectedLine, 81.0f,
+			"Resolution", resBuf, "", delta))
+		{
+			resIdx = (resIdx + resCount + delta) % resCount;
+			curW = resList[resIdx].w;
+			curH = resList[resIdx].h;
+		}
+
+		if (SpideyUI::OptionCycle(1, selectedLine, 102.0f,
+			"Color Depth", bppBuf, "", delta))
+		{
+			curBpp = (curBpp == 32) ? 16 : 32;
+		}
+
+		if (SpideyUI::OptionCycle(2, selectedLine, 123.0f,
+			"Display Mode", GetDisplayModeLabel(pendingMode), "", delta))
+		{
+			pendingMode = (pendingMode + 3 + delta) % 3;
+		}
+
+		if (SpideyUI::ActionItem(3, selectedLine, 144.0f,
+			"DONE", ""))
+		{
+			gDisplayMode = pendingMode;
+			DXINIT_SetDisplayOptions(curW, curH, curBpp, 0, 0);
+			SaveDisplayConfig();
+			SpideyUI::Shutdown();
+			break;
+		}
+
+		SpideyUI::EndFrame();
+
+		// Arka plan sahnesini ciz ve Flip asamasinda SpideyUI komutlarini Vulkan ile bas
 		if (!*pSceneRelated)
 			Exe_BeginScene(1u, -1);
 
-		// 1. Arka plan (koyu mor arka plan dokusu)
 		Exe_NormalFont();
 		Exe_DrawBackground();
-		
-
-		Mess_SetSort(0);
-
-		// 3. Sol ust baslik ve mavi parilti bari (0x0047A590)
-		PShell_BigFont();
-		Mess_SetTextJustify(0);
-		Mess_SetRGB(0x80, 0x80, 0x80, 0);
-		Mess_SetRGBBottom(69, 60, 107);
-		Mess_DrawText(titleX, 25, "display options", 0, 0x1000);
-		i32 highlightW = 150 + titleX + Mess_TextWidth("display options") / 2;
-		Exe_DrawHighlight(0, 4, highlightW, 29);
-
-		// 4. Menu satirlari
-		PShell_NormalFont();
-		Mess_SetTextJustify(0);
-
-		for (i32 i = 0; i < kNumLines; i++)
-		{
-			if (i == selectedLine)
-			{
-				Mess_SetScale(295);
-				Mess_SetRGB(0x80, 0x80, 0x80, 0);
-				Mess_SetRGBBottom(69, 60, 107);
-			}
-			else
-			{
-				Mess_SetScale(235);
-				Mess_SetRGB(69, 60, 107, 0);
-				Mess_SetRGBBottom(40, 35, 62);
-			}
-
-			i32 yPos = 88 + (i * 19);
-			Mess_DrawText(256, yPos, lines[i], 0, 0x1000);
-		}
-
-		// 5. Alt aciklama satiri
-		PShell_NormalFont();
-		Mess_SetScale(225);
-		Mess_SetTextJustify(0);
-		Mess_SetRGB(69, 60, 107, 0);
-		Mess_SetRGBBottom(40, 35, 62);
-		Mess_DrawText(256, 185, descriptions[selectedLine], 0, 0x1000);
-
-		Mess_SetScale(256);
 
 		if (*pSceneRelated)
 			Exe_EndScene(1);

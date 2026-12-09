@@ -76,6 +76,7 @@ private:
 	VkTexEntry* GetOrCreateTexture(void* surfaceKey);
 	VkDescriptorSet GetDescriptorSet(VkTexEntry* tex, u32 samplerIdx);
 	VkPipeline GetOrCreatePipeline(u32 blendMode, bool zTest, bool zWrite, u32 cmpOp);
+	void AppendSpideyUI(std::vector<VkVertex>& verts, std::vector<struct DrawBatch>& batches);
 	void AppendOverlayText(std::vector<VkVertex>& verts, std::vector<struct DrawBatch>& batches);
 	void PresentFrame(const std::vector<VkVertex>& verts, const std::vector<struct DrawBatch>& batches,
 		u32 clearColor, f32 clearDepth, bool clearZ);
@@ -137,6 +138,8 @@ private:
 
 	VkTexEntry m_whiteTex;
 	VkTexEntry m_fontTex;
+	VkTexEntry m_uiFontNormal;
+	VkTexEntry m_uiFontBig;
 	VkTexEntry m_movieTex;
 	std::unordered_map<void*, VkTexEntry> m_texCache;
 	std::unordered_map<u32, VkPipeline> m_pipelines;

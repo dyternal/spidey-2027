@@ -1617,6 +1617,10 @@ void initDirectDraw7(HWND hwnd)
 {
 #ifdef _WIN32
 	G_DX_OPTION_RELATED = 1;
+	
+	LoadDisplayConfig();
+	G_GAME_RES_X = G_DX_RES_X;
+	G_GAME_RES_Y = G_DX_RES_Y;
 	GUID Guid;
 	DXContext Context;
 
@@ -1723,6 +1727,7 @@ void initDirectDraw7(HWND hwnd)
 		D3D_ERROR_LOG_AND_QUIT(hr);
 
 		ApplyDisplayMode(hwnd, gDisplayMode, G_DX_RES_X, G_DX_RES_Y);
+		
 
 		G_POINT.x = 0;
 		G_POINT.y = 0;
@@ -1775,8 +1780,6 @@ void patch_DXinit(void)
 	// and PCInput uses non-exclusive keyboard/mouse cooperative levels.
 	NOP_MEMORY(0x005159DA, 6);
 	*reinterpret_cast<i32*>(0x02E0988C) = 1;
-
-	LoadDisplayConfig();
 }
 
 // @Ok

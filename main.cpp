@@ -642,6 +642,7 @@ void game_patches(void)
 	patch_PCTimer();
 	patch_PCInput();
 	patch_PCShell();
+	//patch_PCMovie();
 
 	// PKR_LockFile (0x00518883) opens PKR files with "rb+" (0x00569920), which fails
 	// with sharing violations when another read handle is open, leaving fp == NULL.

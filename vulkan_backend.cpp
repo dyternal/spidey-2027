@@ -6,12 +6,19 @@
 #include "SpideyUI.h"
 #include <cstring>
 #include <cstdio>
+#include <cmath>
+
+#include "DisplayConfig.h"
+#include "my_bink.h"
 
 constexpr VkResult VK_NOT_READY = (VkResult)1;
 constexpr VkResult VK_TIMEOUT   = (VkResult)2;
 
 extern void InstallSpideyWndProc(HWND hWnd);
 static void PatchDirectInputCoopLevel();
+extern bool g_suppressInvalidate;
+bool IsLiveSoftSurface(const void* p);
+bool GetPolyArgStat(void*, u32*, i32*, i32*, f32*, f32*, i32*, i32*);
 
 // Vulkan function pointers (loaded dynamically from vulkan-1.dll)
 #define VK_FN(name) static PFN_##name pfn_##name = nullptr
@@ -70,6 +77,7 @@ typedef void (__stdcall *PFN_vkDestroyPipelineLayout)(VkDevice, VkPipelineLayout
 typedef VkResult (__stdcall *PFN_vkCreateGraphicsPipelines)(VkDevice, uint64_t, uint32_t, const VkGraphicsPipelineCreateInfo*, const void*, VkPipeline*);
 typedef void (__stdcall *PFN_vkDestroyPipeline)(VkDevice, VkPipeline, const void*);
 typedef VkResult (__stdcall *PFN_vkCreateSampler)(VkDevice, const VkSamplerCreateInfo*, const void*, VkSampler*);
+typedef VkResult (__stdcall *PFN_vkFreeDescriptorSets)(VkDevice, VkDescriptorPool, uint32_t, const VkDescriptorSet*);
 typedef void (__stdcall *PFN_vkDestroySampler)(VkDevice, VkSampler, const void*);
 typedef VkResult (__stdcall *PFN_vkCreateCommandPool)(VkDevice, const VkCommandPoolCreateInfo*, const void*, VkCommandPool*);
 typedef void (__stdcall *PFN_vkDestroyCommandPool)(VkDevice, VkCommandPool, const void*);
@@ -151,6 +159,7 @@ VK_FN(vkCreatePipelineLayout);
 VK_FN(vkDestroyPipelineLayout);
 VK_FN(vkCreateGraphicsPipelines);
 VK_FN(vkDestroyPipeline);
+VK_FN(vkFreeDescriptorSets);
 VK_FN(vkCreateSampler);
 VK_FN(vkDestroySampler);
 VK_FN(vkCreateCommandPool);
@@ -288,6 +297,8 @@ bool VulkanBackend::LoadVulkan()
 #define LOAD_INST(fn) pfn_##fn = (PFN_##fn)pfn_vkGetInstanceProcAddr(m_instance, #fn)
 #define LOAD_DEV(fn)  pfn_##fn = (PFN_##fn)pfn_vkGetDeviceProcAddr(m_device, #fn)
 
+
+
 static void VkLog(const char* msg, int code = 0)
 {
 	char path[MAX_PATH];
@@ -298,8 +309,29 @@ static void VkLog(const char* msg, int code = 0)
 	if (f) { fprintf(f, "%s (code=%d)\n", msg, code); fclose(f); }
 }
 
+
+// Hizli Alt+Tab gecislerinde Windows'un pencereyi "Yanit Vermiyor" isaretlemesini onlemek icin mesaj pompasi
+static void PumpWindowMessages()
+{
+	MSG msg;
+	int guard = 0;
+	while (guard++ < 64 && PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE))
+	{
+		if (msg.message == WM_QUIT)
+		{
+			PostQuitMessage((int)msg.wParam);
+			break;
+		}
+		TranslateMessage(&msg);
+		DispatchMessageA(&msg);
+	}
+}
+
+static bool s_needSwapchainRecreate = false;
+
 extern volatile u32 g_dbgDrawPolyCalls;
 extern volatile u32 g_dbgBadSlot;
+extern i32 gEndSceneRelatedTwo;
 extern volatile i32 g_dbgLastBadSlot;
 static volatile u32 g_dbgSeenPolys = 0, g_dbgBadVcount = 0, g_dbgLastBadV = 0;
 static volatile DWORD g_gameTid = 0;
@@ -327,24 +359,33 @@ static DWORD WINAPI HangWatchdogProc(LPVOID)
 			HANDLE hTh = OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION, FALSE, tid);
 			if (hTh)
 			{
-				SuspendThread(hTh);
-				CONTEXT ctx = {};
-				ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
-				if (GetThreadContext(hTh, &ctx))
+				DWORD eip = 0;
+				bool gotCtx = false;
+				if (SuspendThread(hTh) != (DWORD)-1)
 				{
-					u32* sp = (u32*)ctx.Esp;
-					u32 s0 = sp[0], s1 = sp[1], s2 = sp[2], s3 = sp[3];
+					CONTEXT ctx = {};
+					ctx.ContextFlags = CONTEXT_CONTROL;
+					if (GetThreadContext(hTh, &ctx))
+					{
+						eip = ctx.Eip;
+						gotCtx = true;
+					}
+					ResumeThread(hTh);
+				}
+				CloseHandle(hTh);
+
+				// ResumeThread sonrasinda log yaz: ana thread CRT/FILE kilidindeyken deadlock olusmasin
+				if (gotCtx)
+				{
 					char msg[320];
 					sprintf(msg, "%s(%s) f=%u el=%u dp=%u badS=%u(%d) seen=%u badV=%u(%u) v=%u b=%u clr=%08X EIP=%08X",
 						(elapsed > 500) ? "HANG" : "TICK",
 						(const char*)g_lastStage, (u32)g_frameSeq, (u32)elapsed,
 						(u32)g_dbgDrawPolyCalls, (u32)g_dbgBadSlot, (i32)g_dbgLastBadSlot,
 						(u32)g_dbgSeenPolys, (u32)g_dbgBadVcount, (u32)g_dbgLastBadV,
-						(u32)g_lastV, (u32)g_lastB, (u32)g_lastClr, ctx.Eip);
+						(u32)g_lastV, (u32)g_lastB, (u32)g_lastClr, eip);
 					VkLog(msg, 0);
 				}
-				ResumeThread(hTh);
-				CloseHandle(hTh);
 			}
 		}
 	}
@@ -462,6 +503,7 @@ bool VulkanBackend::Init(HWND hwnd, u32 width, u32 height)
 	LOAD_DEV(vkCreatePipelineLayout);
 	LOAD_DEV(vkDestroyPipelineLayout);
 	LOAD_DEV(vkCreateGraphicsPipelines);
+	LOAD_DEV(vkFreeDescriptorSets);
 	LOAD_DEV(vkDestroyPipeline);
 	LOAD_DEV(vkCreateSampler);
 	LOAD_DEV(vkDestroySampler);
@@ -565,24 +607,39 @@ void VulkanBackend::Shutdown()
 void VulkanBackend::RecreateSwapchain()
 {
 	if (!m_initialized || !m_device) return;
+	PumpWindowMessages();
 	RECT rc = {};
 	GetClientRect(m_hwnd, &rc);
 	u32 w = (u32)(rc.right - rc.left);
 	u32 h = (u32)(rc.bottom - rc.top);
-	if (w == 0 || h == 0 || IsIconic(m_hwnd)) return;
+	if (w == 0 || h == 0 || IsIconic(m_hwnd))
+	{
+		s_needSwapchainRecreate = true;
+		return;
+	}
 
 	VkSurfaceCapabilitiesKHR caps = {};
 	if (pfn_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_physDevice, m_surface, &caps) != VK_SUCCESS)
+	{
+		s_needSwapchainRecreate = true;
 		return;
+	}
 	if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0)
+	{
+		s_needSwapchainRecreate = true;
 		return;
+	}
 
 	VkLog("RecreateSwapchain", w * 10000 + h);
 	m_width = w;
 	m_height = h;
 	pfn_vkDeviceWaitIdle(m_device);
 	DestroySwapchain();
-	CreateSwapchain(m_width, m_height);
+	if (CreateSwapchain(m_width, m_height))
+		s_needSwapchainRecreate = false;
+	else
+		s_needSwapchainRecreate = true;
+	PumpWindowMessages();
 }
 
 void VulkanBackend::Resize(u32 width, u32 height)
@@ -729,8 +786,8 @@ bool VulkanBackend::CreateDescriptorAndPipelineLayout()
 	VkDescriptorSetLayoutCreateInfo dlci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 1, &b };
 	if (pfn_vkCreateDescriptorSetLayout(m_device, &dlci, 0, &m_descLayout) != VK_SUCCESS) return false;
 
-	VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096 };
-	VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 4096, 1, &ps };
+	VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384 };
+	VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 1, 16384, 1, &ps };
 	if (pfn_vkCreateDescriptorPool(m_device, &dpci, 0, &m_descPool) != VK_SUCCESS) return false;
 
 	VkPushConstantRange pcr = { VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(PushConsts) };
@@ -740,7 +797,80 @@ bool VulkanBackend::CreateDescriptorAndPipelineLayout()
 
 bool VulkanBackend::CreateShaders()
 {
-	VkShaderModuleCreateInfo vci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, sizeof(kSpideyVertSpv), kSpideyVertSpv };
+	// Perspektif-dogru (w = 1.0 / rhw) SPIR-V 1.0 Vertex Shader:
+	// gl_Position = vec4(ndc * w, inPos.z * w, w)
+	static const uint32_t kPerspVertSpv[] = {
+		0x07230203, 0x00010000, 0x00000000, 53, 0x00000000,
+		0x00020011, 1,
+		0x0003000E, 0, 1,
+		0x000B000F, 0, 4, 0x6E69616D, 0x00000000, 11, 14, 16, 18, 20, 22,
+		0x00050048, 9, 0, 11, 0,
+		0x00030047, 9, 2,
+		0x00040047, 14, 30, 0,
+		0x00040047, 16, 30, 1,
+		0x00040047, 18, 30, 2,
+		0x00040047, 20, 30, 0,
+		0x00040047, 22, 30, 1,
+		0x00050048, 24, 0, 35, 0,
+		0x00050048, 24, 1, 35, 8,
+		0x00050048, 24, 2, 35, 12,
+		0x00030047, 24, 2,
+		0x00020013, 1,
+		0x00030021, 2, 1,
+		0x00030016, 5, 32,
+		0x00040017, 6, 5, 4,
+		0x00040017, 7, 5, 2,
+		0x00020014, 8,
+		0x0003001E, 9, 6,
+		0x00040020, 10, 3, 9,
+		0x0004003B, 10, 11, 3,
+		0x00040020, 12, 1, 6,
+		0x00040020, 13, 1, 7,
+		0x0004003B, 12, 14, 1,
+		0x0004003B, 12, 16, 1,
+		0x0004003B, 13, 18, 1,
+		0x00040020, 15, 3, 6,
+		0x00040020, 17, 3, 7,
+		0x0004003B, 15, 20, 3,
+		0x0004003B, 17, 22, 3,
+		0x0005001E, 24, 7, 5, 5,
+		0x00040020, 25, 9, 24,
+		0x0004003B, 25, 26, 9,
+		0x00040015, 27, 32, 1,
+		0x0004002B, 27, 28, 0,
+		0x00040020, 29, 9, 7,
+		0x0004002B, 5, 30, 0x40000000,
+		0x0004002B, 5, 31, 0x3F800000,
+		0x0005002C, 7, 32, 31, 31,
+		0x0004002B, 5, 33, 0x3727C5AC,
+		0x00050036, 1, 4, 0, 2,
+		0x000200F8, 34,
+		0x0004003D, 6, 35, 14,
+		0x0007004F, 7, 36, 35, 35, 0, 1,
+		0x00050041, 29, 37, 26, 28,
+		0x0004003D, 7, 38, 37,
+		0x00050085, 7, 39, 36, 38,
+		0x0005008E, 7, 40, 39, 30,
+		0x00050083, 7, 41, 40, 32,
+		0x00050051, 5, 42, 35, 3,
+		0x000500BA, 8, 43, 42, 33,
+		0x00050088, 5, 44, 31, 42,
+		0x000600A9, 5, 45, 43, 44, 31,
+		0x0005008E, 7, 46, 41, 45,
+		0x00050051, 5, 47, 35, 2,
+		0x00050085, 5, 48, 47, 45,
+		0x00060050, 6, 49, 46, 48, 45,
+		0x00050041, 15, 50, 11, 28,
+		0x0003003E, 50, 49,
+		0x0004003D, 6, 51, 16,
+		0x0003003E, 20, 51,
+		0x0004003D, 7, 52, 18,
+		0x0003003E, 22, 52,
+		0x000100FD,
+		0x00010038
+	};
+
+	VkShaderModuleCreateInfo vci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, sizeof(kPerspVertSpv), kPerspVertSpv };
 	if (pfn_vkCreateShaderModule(m_device, &vci, 0, &m_vsModule) != VK_SUCCESS) return false;
 	VkShaderModuleCreateInfo fci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, sizeof(kSpideyFragSpv), kSpideyFragSpv };
 	return pfn_vkCreateShaderModule(m_device, &fci, 0, &m_fsModule) == VK_SUCCESS;
@@ -876,82 +1006,83 @@ bool VulkanBackend::CreateBuiltinTextures()
 	return true;
 }
 
-static bool ConvertSurfaceToRGBA8(LPDIRECTDRAWSURFACE7 pSurf, std::vector<u8>& outRgba, u32& outW, u32& outH)
+static inline u8 ExtractChannel(u32 pixel, u32 mask)
 {
+	if (!mask) return 255;
+	u32 shift = 0;
+	u32 m = mask;
+	while ((m & 1u) == 0u) { m >>= 1; shift++; }
+	u32 bits = 0;
+	while (m & 1u) { m >>= 1; bits++; }
+	u32 val = (pixel & mask) >> shift;
+	u32 maxVal = (1u << bits) - 1u;
+	return maxVal ? (u8)((val * 255u + (maxVal >> 1)) / maxVal) : 0;
+}
+
+static bool ConvertSurfaceToRGBA8(LPDIRECTDRAWSURFACE7 pSurf, std::vector<u8>& outRgba, u32& outW, u32& outH,
+	u32 cropW = 0, u32 cropH = 0, bool* outHasCK = nullptr)
+{
+	if (!IsLiveSoftSurface(pSurf)) { VkLog("TEX_STALE (surface not alive)", 0); return false; }
 	DDSURFACEDESC2 desc = {};
 	desc.dwSize = sizeof(desc);
 	if (FAILED(pSurf->Lock(0, &desc, DDLOCK_READONLY | DDLOCK_WAIT, 0)))
 		return false;
 
-	outW = desc.dwWidth;
-	outH = desc.dwHeight;
+	if (!desc.lpSurface)
+	{
+		pSurf->Unlock(0);
+		return false;
+	}
+
+	outW = (cropW > 0 && cropW <= desc.dwWidth) ? cropW : desc.dwWidth;
+	outH = (cropH > 0 && cropH <= desc.dwHeight) ? cropH : desc.dwHeight;
 	outRgba.resize(outW * outH * 4);
 	bool hasCK = (desc.dwFlags & DDSD_CKSRCBLT) != 0;
+	if (outHasCK) *outHasCK = hasCK;
 	DWORD ck = desc.ddckCKSrcBlt.dwColorSpaceLowValue;
 
 	const u8* srcBase = (const u8*)desc.lpSurface;
 	u32 bpp = desc.ddpfPixelFormat.dwRGBBitCount;
-	DWORD rMask = desc.ddpfPixelFormat.dwRBitMask;
-	DWORD gMask = desc.ddpfPixelFormat.dwGBitMask;
-	DWORD bMask = desc.ddpfPixelFormat.dwBBitMask;
+	DWORD rMask = desc.ddpfPixelFormat.dwRBitMask ? desc.ddpfPixelFormat.dwRBitMask : (bpp == 32 ? 0x00FF0000 : 0x7C00);
+	DWORD gMask = desc.ddpfPixelFormat.dwGBitMask ? desc.ddpfPixelFormat.dwGBitMask : (bpp == 32 ? 0x0000FF00 : 0x03E0);
+	DWORD bMask = desc.ddpfPixelFormat.dwBBitMask ? desc.ddpfPixelFormat.dwBBitMask : (bpp == 32 ? 0x000000FF : 0x001F);
 	DWORD aMask = desc.ddpfPixelFormat.dwRGBAlphaBitMask;
 
 	for (u32 y = 0; y < outH; y++)
 	{
 		const u8* row = srcBase + y * desc.lPitch;
 		u8* dst = outRgba.data() + y * outW * 4;
-		if (bpp == 32)
+		for (u32 x = 0; x < outW; x++)
 		{
-			const u32* p = (const u32*)row;
-			for (u32 x = 0; x < outW; x++)
-			{
-				u32 v = p[x];
-				u8 r = (u8)((v >> 16) & 0xFF);
-				u8 g = (u8)((v >> 8) & 0xFF);
-				u8 b = (u8)(v & 0xFF);
-				u8 a = aMask ? (u8)((v >> 24) & 0xFF) : 255;
-				if (hasCK && v == ck) a = 0;
-				dst[x*4+0] = r; dst[x*4+1] = g; dst[x*4+2] = b; dst[x*4+3] = a;
-			}
-		}
-		else if (bpp == 16)
-		{
-			const u16* p = (const u16*)row;
-			for (u32 x = 0; x < outW; x++)
-			{
-				u16 v = p[x];
-				u8 r = 0, g = 0, b = 0, a = 255;
-				if (aMask == 0xF000)
-				{
-					a = (u8)(((v >> 12) & 0xF) * 17);
-					r = (u8)(((v >> 8) & 0xF) * 17);
-					g = (u8)(((v >> 4) & 0xF) * 17);
-					b = (u8)((v & 0xF) * 17);
-				}
-				else if (aMask == 0x8000)
-				{
-					a = (v & 0x8000) ? 255 : 0;
-					r = (u8)(((v >> 10) & 0x1F) * 255 / 31);
-					g = (u8)(((v >> 5) & 0x1F) * 255 / 31);
-					b = (u8)((v & 0x1F) * 255 / 31);
-				}
-				else if (gMask == 0x07E0) // 565
-				{
-					r = (u8)(((v >> 11) & 0x1F) * 255 / 31);
-					g = (u8)(((v >> 5) & 0x3F) * 255 / 63);
-					b = (u8)((v & 0x1F) * 255 / 31);
-				}
-				else // 555
-				{
-					r = (u8)(((v >> 10) & 0x1F) * 255 / 31);
-					g = (u8)(((v >> 5) & 0x1F) * 255 / 31);
-					b = (u8)((v & 0x1F) * 255 / 31);
-				}
-				if (hasCK && v == ck) a = 0;
-				dst[x*4+0] = r; dst[x*4+1] = g; dst[x*4+2] = b; dst[x*4+3] = a;
-			}
+			u32 v = (bpp == 32) ? ((const u32*)row)[x] : ((const u16*)row)[x];
+			dst[x * 4 + 0] = ExtractChannel(v, rMask);
+			dst[x * 4 + 1] = ExtractChannel(v, gMask);
+			dst[x * 4 + 2] = ExtractChannel(v, bMask);
+			u8 a = aMask ? ExtractChannel(v, aMask) : 255;
+			if (hasCK && v == ck) a = 0;
+			dst[x * 4 + 3] = a;
 		}
 	}
+
+	// Dokuda alpha maskesi varsa ama tum piksellerin alfasi 0 ise (ARGB1555 kullanilmayan bit), opak yap
+	if (aMask && !hasCK)
+	{
+		bool anyNonZeroAlpha = false;
+		for (size_t i = 3; i < outRgba.size(); i += 4)
+		{
+			if (outRgba[i] != 0)
+			{
+				anyNonZeroAlpha = true;
+				break;
+			}
+		}
+		if (!anyNonZeroAlpha)
+		{
+			for (size_t i = 3; i < outRgba.size(); i += 4)
+				outRgba[i] = 255;
+		}
+	}
+
 	pSurf->Unlock(0);
 	return true;
 }
@@ -964,12 +1095,24 @@ VkTexEntry* VulkanBackend::GetOrCreateTexture(void* surfaceKey)
 
 	std::vector<u8> rgba;
 	u32 w = 0, h = 0;
-	if (!ConvertSurfaceToRGBA8((LPDIRECTDRAWSURFACE7)surfaceKey, rgba, w, h) || w == 0 || h == 0)
+	bool hasCK = false;
+	if (!ConvertSurfaceToRGBA8((LPDIRECTDRAWSURFACE7)surfaceKey, rgba, w, h, 0, 0, &hasCK) || w == 0 || h == 0)
+	{
+		static int s_texFailLogs = 0;
+		if (s_texFailLogs < 15)
+		{
+			s_texFailLogs++;
+			char tmsg[128];
+			sprintf(tmsg, "TEX_FAIL: surf=%p w=%u h=%u", surfaceKey, w, h);
+			VkLog(tmsg, 0);
+		}
 		return &m_whiteTex;
+	}
 
 	VkTexEntry entry = {};
 	entry.width = w;
 	entry.height = h;
+	entry.hasColorKey = hasCK;
 	if (!CreateImage2D(w, h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, entry.image, entry.memory))
 		return &m_whiteTex;
 	entry.view = CreateImageView2D(entry.image, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -996,9 +1139,11 @@ VkDescriptorSet VulkanBackend::GetDescriptorSet(VkTexEntry* tex, u32 samplerIdx)
 	return ds;
 }
 
+static int g_cullMode = 1;
+
 VkPipeline VulkanBackend::GetOrCreatePipeline(u32 blendMode, bool zTest, bool zWrite, u32 cmpOp)
 {
-	u32 key = (blendMode & 7) | ((zTest ? 1 : 0) << 3) | ((zWrite ? 1 : 0) << 4) | ((cmpOp & 7) << 5);
+	u32 key = (blendMode & 7) | ((zTest ? 1 : 0) << 3) | ((zWrite ? 1 : 0) << 4) | ((cmpOp & 7) << 5) | ((u32)g_cullMode << 8);
 	auto it = m_pipelines.find(key);
 	if (it != m_pipelines.end()) return it->second;
 
@@ -1015,7 +1160,22 @@ VkPipeline VulkanBackend::GetOrCreatePipeline(u32 blendMode, bool zTest, bool zW
 	VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, 0, 0, 1, &bind, 3, attrs };
 	VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, 0, 0, 3 /* TRIANGLE_LIST */, VK_FALSE };
 	VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, 0, 0, 1, 0, 1, 0 };
-	VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, 0, 0, VK_FALSE, VK_FALSE, 0, 0 /* CULL_NONE */, 0, VK_FALSE, 0, 0, 0, 1.0f };
+
+	// Duvara sifir oturan tabela/cikartmalarda (blendMode != 0 && zTest) Z-fighting onlemek icin negatif depth bias
+	bool useDecalBias = (blendMode != 0) && zTest;
+	int effectiveCull = zTest ? g_cullMode : 0; // 2D HUD katmaninda culling kapali kalsin
+	VkPipelineRasterizationStateCreateInfo rs = {
+		VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, 0, 0,
+		VK_FALSE, VK_FALSE, 0,
+		(effectiveCull ? 2 : 0) /* BACK */,
+		(effectiveCull == 1 ? 1 : 0) /* frontFace */,
+		useDecalBias ? VK_TRUE : VK_FALSE,
+		useDecalBias ? -2.0f : 0.0f,
+		0.0f,
+		useDecalBias ? -1.5f : 0.0f,
+		1.0f
+	};
+
 	VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, 0, 0, 1, VK_FALSE, 1.0f, 0, VK_FALSE, VK_FALSE };
 	VkPipelineDepthStencilStateCreateInfo ds = {
 		VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, 0, 0,
@@ -1042,7 +1202,7 @@ VkPipeline VulkanBackend::GetOrCreatePipeline(u32 blendMode, bool zTest, bool zW
 	else if (blendMode == 2 || blendMode == 4)
 	{
 		cbAtt.blendEnable = VK_TRUE;
-		cbAtt.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+		cbAtt.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
 		cbAtt.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
 		cbAtt.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
 		cbAtt.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -1076,6 +1236,9 @@ void VulkanBackend::InvalidateTexture(void* surfaceKey)
 	if (it != m_texCache.end())
 	{
 		pfn_vkDeviceWaitIdle(m_device);
+		for (int s = 0; s < 8; s++)
+			if (it->second.descSets[s])
+				pfn_vkFreeDescriptorSets(m_device, m_descPool, 1, &it->second.descSets[s]);
 		if (it->second.view) pfn_vkDestroyImageView(m_device, it->second.view, 0);
 		if (it->second.image) pfn_vkDestroyImage(m_device, it->second.image, 0);
 		if (it->second.memory) pfn_vkFreeMemory(m_device, it->second.memory, 0);
@@ -1089,6 +1252,9 @@ void VulkanBackend::ClearTextures()
 	pfn_vkDeviceWaitIdle(m_device);
 	for (auto& kv : m_texCache)
 	{
+		for (int s = 0; s < 8; s++)
+			if (kv.second.descSets[s])
+				pfn_vkFreeDescriptorSets(m_device, m_descPool, 1, &kv.second.descSets[s]);
 		if (kv.second.view) pfn_vkDestroyImageView(m_device, kv.second.view, 0);
 		if (kv.second.image) pfn_vkDestroyImage(m_device, kv.second.image, 0);
 		if (kv.second.memory) pfn_vkFreeMemory(m_device, kv.second.memory, 0);
@@ -1123,6 +1289,7 @@ static u32 D3DCmpToVk(u32 d3dCmp)
 
 void VulkanBackend::BeginScene(u32 clearColor, f32 clearDepth, bool clearZ)
 {
+	//static bool scanned = false; if (!scanned) { scanned = true; PatchNearPlane(); }
 	g_gameTid = GetCurrentThreadId();
 	g_lastFrameTick = GetTickCount();
 	g_lastStage = "BeginScene";
@@ -1131,6 +1298,7 @@ void VulkanBackend::BeginScene(u32 clearColor, f32 clearDepth, bool clearZ)
 		m_clearColor = clearColor;
 		m_clearDepth = clearDepth;
 		m_clearZ = clearZ;
+		m_depthWrite = true;
 	}
 }
 
@@ -1269,7 +1437,234 @@ void VulkanBackend::AppendOverlayText(std::vector<VkVertex>& verts, std::vector<
 	batches.push_back(b);
 }
 
+struct ClipVertex4D
+{
+	f32 x, y, z, w;
+	f32 r, g, b, a;
+	f32 u, v;
+};
 
+static inline ClipVertex4D LerpClip4D(const ClipVertex4D& a, const ClipVertex4D& b, f32 t)
+{
+	if (t < 0.0f) t = 0.0f;
+	if (t > 1.0f) t = 1.0f;
+	ClipVertex4D o;
+	o.x = a.x + (b.x - a.x) * t;
+	o.y = a.y + (b.y - a.y) * t;
+	o.z = a.z + (b.z - a.z) * t;
+	o.w = a.w + (b.w - a.w) * t;
+	o.r = a.r + (b.r - a.r) * t;
+	o.g = a.g + (b.g - a.g) * t;
+	o.b = a.b + (b.b - a.b) * t;
+	o.a = a.a + (b.a - a.a) * t;
+	o.u = a.u + (b.u - a.u) * t;
+	o.v = a.v + (b.v - a.v) * t;
+	return o;
+}
+
+template <typename DistFn>
+static int ClipStage4D(const ClipVertex4D* inPoly, int inCount, ClipVertex4D* outPoly, DistFn distFn)
+{
+	int outCount = 0;
+	for (int i = 0; i < inCount; i++)
+	{
+		const ClipVertex4D& cur  = inPoly[i];
+		const ClipVertex4D& prev = inPoly[(i + inCount - 1) % inCount];
+		f32 dPrev = distFn(prev);
+		f32 dCur  = distFn(cur);
+		bool prevIn = (dPrev >= 0.0f);
+		bool curIn  = (dCur  >= 0.0f);
+
+		if (prevIn != curIn)
+		{
+			f32 denom = dPrev - dCur;
+			f32 t = (fabsf(denom) > 1e-7f) ? (dPrev / denom) : 0.0f;
+			outPoly[outCount++] = LerpClip4D(prev, cur, t);
+		}
+		if (curIn)
+		{
+			outPoly[outCount++] = cur;
+		}
+	}
+	return outCount;
+}
+
+static inline f32 GetDynamicMaxRhw()
+{
+	// SpideyPC.exe gRenderInitOne[3] @ 0x0056817C: { nearZ (10.0f), farZ (8048.0f), focal }
+	f32 nearZ = 10.0f;
+	f32 focal = 276.0f;
+	__try
+	{
+		const f32* renderInit = reinterpret_cast<const f32*>(0x0056817C);
+		if (renderInit[0] > 0.1f && renderInit[0] < 1000.0f)
+			nearZ = renderInit[0];
+		if (renderInit[2] > 10.0f && renderInit[2] < 100000.0f)
+			focal = renderInit[2];
+	}
+	__except (1) {}
+
+	f32 maxRhw = (focal / nearZ) + 1.0f;
+	return (maxRhw < 28.0f) ? 28.0f : maxRhw;
+}
+
+static void EmitClippedTriangle(const VkVertex tri[3], bool applyClip, u32 screenW, u32 screenH, std::vector<VkVertex>& verts)
+{
+	// Eğer rhw <= 0 yüzünden eleniyorsa yakala
+	if (tri[0].rhw <= 1e-5f || tri[1].rhw <= 1e-5f || tri[2].rhw <= 1e-5f)
+	{
+		static int s_clipDrop = 0;
+		if (s_clipDrop < 15)
+		{
+			s_clipDrop++;
+			char cmsg[256];
+			sprintf(cmsg, "CLIP_DROP: rhw=(%.4f, %.4f, %.4f) sz=(%.4f, %.4f, %.4f) sx=(%.1f, %.1f, %.1f)",
+				tri[0].rhw, tri[1].rhw, tri[2].rhw, tri[0].sz, tri[1].sz, tri[2].sz, tri[0].sx, tri[1].sx, tri[2].sx);
+			VkLog(cmsg, 0);
+		}
+	}
+	bool isScreen2D = (fabsf(tri[0].rhw) <= 1e-6f && fabsf(tri[1].rhw) <= 1e-6f && fabsf(tri[2].rhw) <= 1e-6f);
+	if (!applyClip || isScreen2D)
+	{
+		verts.push_back(tri[0]);
+		verts.push_back(tri[1]);
+		verts.push_back(tri[2]);
+		return;
+	}
+
+	// Uzak ve orta mesafe ucgenleri (maxRhw <= 4.0) 1/rhw bolmesine girmeden dogrudan gecir
+	f32 maxRhw = tri[0].rhw;
+	f32 minRhw = tri[0].rhw;
+	bool withinBounds = true;
+	for (int i = 0; i < 3; i++)
+	{
+		if (tri[i].rhw > maxRhw) maxRhw = tri[i].rhw;
+		if (tri[i].rhw < minRhw) minRhw = tri[i].rhw;
+		if (fabsf(tri[i].sx) > 8192.0f || fabsf(tri[i].sy) > 8192.0f)
+			withinBounds = false;
+	}
+
+	if (minRhw >= 1e-5f && maxRhw <= 4.0f && withinBounds)
+	{
+		verts.push_back(tri[0]);
+		verts.push_back(tri[1]);
+		verts.push_back(tri[2]);
+		return;
+	}
+
+	constexpr f32 kMaxRhw = 4096.0f;
+	constexpr f32 kNearW  = 1.0f / kMaxRhw;
+
+	f32 cx = (screenW > 0 ? (f32)screenW : 640.0f) * 0.5f;
+	f32 cy = (screenH > 0 ? (f32)screenH : 480.0f) * 0.5f;
+
+	auto toClip4D = [&](const VkVertex& v) -> ClipVertex4D {
+		ClipVertex4D c;
+		f32 r = (v.rhw > 0.0f && v.rhw < 1e-5f) ? 1e-5f : v.rhw;
+		f32 w = (r >= 1e-5f) ? (1.0f / r) : -1.0f;
+		c.x = ((v.sx - cx) / cx) * w;
+		c.y = ((v.sy - cy) / cy) * w;
+		c.z = v.sz * w; // Negatif sz'yi onceden ezme, ClipStage4D kessin
+		c.w = w;
+		c.r = (f32)(v.color & 0xFF);
+		c.g = (f32)((v.color >> 8) & 0xFF);
+		c.b = (f32)((v.color >> 16) & 0xFF);
+		c.a = (f32)((v.color >> 24) & 0xFF);
+		c.u = v.u;
+		c.v = v.v;
+		return c;
+	};
+
+	ClipVertex4D bufA[12], bufB[12];
+	bufA[0] = toClip4D(tri[0]);
+	bufA[1] = toClip4D(tri[1]);
+	bufA[2] = toClip4D(tri[2]);
+	int count = 3;
+
+	count = ClipStage4D(bufA, count, bufB, [&](const ClipVertex4D& p) { return p.w - kNearW; });
+	if (count < 3) return;
+
+	count = ClipStage4D(bufB, count, bufA, [](const ClipVertex4D& p) { return p.z; });
+	if (count < 3) return;
+
+	constexpr f32 kGuard = 1.5f;
+	count = ClipStage4D(bufA, count, bufB, [&](const ClipVertex4D& p) { return p.x + kGuard * p.w; });
+	if (count < 3) return;
+	count = ClipStage4D(bufB, count, bufA, [&](const ClipVertex4D& p) { return kGuard * p.w - p.x; });
+	if (count < 3) return;
+	count = ClipStage4D(bufA, count, bufB, [&](const ClipVertex4D& p) { return p.y + kGuard * p.w; });
+	if (count < 3) return;
+	count = ClipStage4D(bufB, count, bufA, [&](const ClipVertex4D& p) { return kGuard * p.w - p.y; });
+	if (count < 3) return;
+
+	auto toScreenVk = [&](const ClipVertex4D& p) -> VkVertex {
+		f32 rhw = (p.w > kNearW) ? (1.0f / p.w) : kMaxRhw;
+		auto clampU8 = [](f32 val) -> u32 {
+			if (val <= 0.0f) return 0;
+			if (val >= 255.0f) return 255;
+			return (u32)(val + 0.5f);
+		};
+		u32 col = clampU8(p.r) | (clampU8(p.g) << 8) | (clampU8(p.b) << 16) | (clampU8(p.a) << 24);
+		VkVertex out;
+		out.sx    = cx + (p.x * rhw) * cx;
+		out.sy    = cy + (p.y * rhw) * cy;
+		out.sz    = (p.z * rhw < 0.0f) ? 0.0f : (p.z * rhw);
+		out.rhw   = rhw;
+		out.color = col;
+		out.u     = p.u;
+		out.v     = p.v;
+		return out;
+	};
+
+	VkVertex v0 = toScreenVk(bufA[0]);
+	for (int i = 1; i + 1 < count; i++)
+	{
+		verts.push_back(v0);
+		verts.push_back(toScreenVk(bufA[i]));
+		verts.push_back(toScreenVk(bufA[i + 1]));
+	}
+}
+
+static void DumpTexBmp(void* surf)
+{
+	if (!IsLiveSoftSurface(surf)) { VkLog("TEX_STALE (surface not alive)", 0); return; }
+	std::vector<u8> rgba; u32 w = 0, h = 0; bool ck = false;
+	g_suppressInvalidate = true;
+	bool okc = ConvertSurfaceToRGBA8((LPDIRECTDRAWSURFACE7)surf, rgba, w, h, 0, 0, &ck);
+	g_suppressInvalidate = false;
+	if (!okc) { VkLog("TEXDUMP convert failed", 0); return; }
+	for (int pass = 0; pass < 2; pass++)
+	{
+		char path[MAX_PATH]; GetTempPathA(MAX_PATH, path);
+		char nm[64]; sprintf(nm, "spidey_tex_%p_%s.bmp", surf, pass == 0 ? "rgb" : "alpha"); strcat(path, nm);
+		FILE* f = fopen(path, "wb"); if (!f) continue;
+		u32 rowBytes = w * 3, pad = (4 - (rowBytes & 3)) & 3, imgSize = (rowBytes + pad) * h;
+		u8 hdr[54] = { 'B', 'M' };
+		*(u32*)(hdr + 2) = 54 + imgSize; *(u32*)(hdr + 10) = 54; *(u32*)(hdr + 14) = 40;
+		*(i32*)(hdr + 18) = (i32)w; *(i32*)(hdr + 22) = (i32)h; *(u16*)(hdr + 26) = 1; *(u16*)(hdr + 28) = 24;
+		*(u32*)(hdr + 34) = imgSize;
+		fwrite(hdr, 1, 54, f);
+		for (int y = (int)h - 1; y >= 0; y--)
+		{
+			for (u32 x = 0; x < w; x++)
+			{
+				const u8* p = &rgba[((size_t)y * w + x) * 4];
+				u8 px[3];
+				if (pass == 0) { px[0] = p[2]; px[1] = p[1]; px[2] = p[0]; }
+				else           { px[0] = px[1] = px[2] = p[3]; }
+				fwrite(px, 1, 3, f);
+			}
+			u8 z[3] = { 0, 0, 0 }; fwrite(z, 1, pad, f);
+		}
+		fclose(f);
+	}
+	char m[160]; sprintf(m, "TEXDUMP %p %ux%u colorkey=%d", surf, w, h, (int)ck); VkLog(m, 0);
+}
+
+#include <map>
+struct TexSum { u32 count=0, bm=0, flg=0; f32 minx=1e9f,maxx=-1e9f,miny=1e9f,maxy=-1e9f,minz=1e9f,maxz=-1e9f; };
+static std::map<void*, TexSum> g_texSum;
+static bool g_sumOn = false;
 
 void VulkanBackend::EndScene(DXPOLY** sceneBuffer, i32 numBuckets, i32 hudOffset, bool zEnabled)
 {
@@ -1282,58 +1677,166 @@ void VulkanBackend::EndScene(DXPOLY** sceneBuffer, i32 numBuckets, i32 hudOffset
 	if (verts.capacity() < 16384) verts.reserve(16384);
 	if (batches.capacity() < 1024) batches.reserve(1024);
 
-	bool curZTest = zEnabled;
 	u32 cmpOp = D3DCmpToVk(m_depthCompare);
+	u32 sw = m_width;
+	u32 sh = m_height;
 
 	u32 seenP = 0, badV = 0, lastBadV = 0;
-	for (i32 i = numBuckets; i >= 0; i--)
-	{
-		if (zEnabled && hudOffset > 0 && i == hudOffset)
-			curZTest = false;
 
-		DXPOLY* pPoly = sceneBuffer[i];
-		while (pPoly)
+	static bool dbgNoZ = false, dbgNoClip = false, dbgWhite = false;
+	static int dumpWallCount = 0;
+	if (GetAsyncKeyState(VK_F7) & 1) dumpWallCount = 20;
+	if (GetAsyncKeyState(VK_F4) & 1) { g_cullMode = (g_cullMode + 1) % 3; char m[64]; sprintf(m, "CULL MODE %d", g_cullMode); VkLog(m, 0); }
+	if (GetAsyncKeyState(VK_F5) & 1) { dbgNoZ    = !dbgNoZ;    VkLog(dbgNoZ    ? "DBG noZ ON"    : "DBG noZ OFF", 0); }
+	if (GetAsyncKeyState(VK_F6) & 1) { dbgNoClip = !dbgNoClip; VkLog(dbgNoClip ? "DBG noClip ON" : "DBG noClip OFF", 0); }
+	if (GetAsyncKeyState(VK_F7) & 1) { dbgWhite  = !dbgWhite;  VkLog(dbgWhite  ? "DBG white ON"  : "DBG white OFF", 0); }
+	if (GetAsyncKeyState(VK_F9) & 1) { g_texSum.clear(); g_sumOn = true; VkLog("SUMMARY START", 0); }
+	auto emitBucketRange = [&](i32 startBucket, i32 endBucket, bool curZTest, int passMode, bool countStats) {
+		for (i32 i = startBucket; i >= endBucket; i--)
 		{
-			seenP++;
-			u32 vcount = pPoly->field_C;
-			if (vcount < 3 || vcount > 4) { badV++; lastBadV = vcount; }
-			if (vcount >= 3 && vcount <= 4 && verts.size() + 6 < MAX_VERTICES)
+			DXPOLY* pPoly = sceneBuffer[i];
+			while (pPoly)
 			{
+				if (countStats) seenP++;
+				u32 vcount = pPoly->field_C;
+				if (vcount < 2 || vcount > 64)
+				{
+					if (countStats) { badV++; lastBadV = vcount; }
+					pPoly = pPoly->pNext;
+					continue;
+				}
+
 				u32 bm = pPoly->mBlendMode;
 				if (bm > 5) bm = 0;
-				bool zw = (bm == 0) && curZTest;
-				u32 pipeKey = (bm & 7) | ((curZTest ? 1 : 0) << 3) | ((zw ? 1 : 0) << 4) | ((cmpOp & 7) << 5);
+
+				if (passMode == 0 && bm != 0) { pPoly = pPoly->pNext; continue; }
+				if (passMode == 1 && bm == 0) { pPoly = pPoly->pNext; continue; }
+
+				if (verts.size() + vcount * 6 >= MAX_VERTICES)
+				{
+					pPoly = pPoly->pNext;
+					continue;
+				}
+
+				bool zt = curZTest && !dbgNoZ;
+				bool zw = (bm == 0) && zt;
+				u32 pipeKey = (bm & 7) | ((zt ? 1 : 0) << 3) | ((zw ? 1 : 0) << 4) | ((cmpOp & 7) << 5);
+				bool untextured = (pPoly->field_4 == nullptr);
 				VkTexEntry* tex = GetOrCreateTexture(pPoly->field_4);
+				if (dbgWhite) tex = &m_whiteTex;
 				u32 sidx = ((pPoly->field_A & 0x10) == 0 ? 1 : 0)
 					| ((pPoly->field_A & 2) ? 0 : 2)
 					| ((pPoly->field_A & 4) ? 0 : 4);
 				f32 atest = (pPoly->field_A & 8) ? 1.0f : 0.0f;
 
-				u32 firstV = (u32)verts.size();
 				SDXPolyField* f = pPoly->field_10;
-				auto pushV = [&](int idx) {
-					VkVertex v = { f[idx].field_0, f[idx].field_4, f[idx].field_8, f[idx].field_C, f[idx].field_10, f[idx].field_14, f[idx].field_18 };
-					verts.push_back(v);
-				};
-				pushV(0); pushV(1); pushV(2);
-				if (vcount == 4) { pushV(0); pushV(2); pushV(3); }
-				u32 added = (u32)verts.size() - firstV;
-
-				if (!batches.empty())
+				
+				if (g_sumOn && pPoly->field_4)
 				{
-					DrawBatch& last = batches.back();
-					if (last.pipeKey == pipeKey && last.tex == tex && last.samplerIdx == sidx && last.alphaTest == atest)
-					{
-						last.vertexCount += added;
-						pPoly = pPoly->pNext;
-						continue;
+					TexSum& s = g_texSum[pPoly->field_4];
+					s.count++; s.bm = pPoly->mBlendMode; s.flg = pPoly->field_A;
+					for (u32 k = 0; k < vcount; k++) {
+						s.minx=fminf(s.minx,f[k].field_0); s.maxx=fmaxf(s.maxx,f[k].field_0);
+						s.miny=fminf(s.miny,f[k].field_4); s.maxy=fmaxf(s.maxy,f[k].field_4);
+						s.minz=fminf(s.minz,f[k].field_8); s.maxz=fmaxf(s.maxz,f[k].field_8);
 					}
 				}
-				DrawBatch nb = { firstV, added, pipeKey, tex, sidx, atest };
-				batches.push_back(nb);
+
+
+				bool allZeroAlpha = true;
+				for (u32 k = 0; k < vcount; k++)
+				{
+					if ((f[k].field_10 & 0xFF000000u) != 0)
+					{
+						allZeroAlpha = false;
+						break;
+					}
+				}
+				u32 defaultAlpha = (bm == 1) ? 0x80000000u : 0xFF000000u;
+
+				auto makeV = [&](u32 idx) -> VkVertex {
+					u32 col = f[idx].field_10;
+					if ((untextured || allZeroAlpha) && (col & 0xFF000000u) == 0)
+						col |= defaultAlpha;
+
+					return { f[idx].field_0, f[idx].field_4, f[idx].field_8, f[idx].field_C, col, f[idx].field_14, f[idx].field_18 };
+				};
+				u32 firstV = (u32)verts.size();
+
+				if (vcount == 2)
+				{
+					VkVertex a = makeV(0);
+					VkVertex b = makeV(1);
+					f32 dx = b.sx - a.sx;
+					f32 dy = b.sy - a.sy;
+					f32 len = sqrtf(dx * dx + dy * dy);
+					f32 nx = (len > 1e-4f) ? (-dy / len) * 1.25f : 1.25f;
+					f32 ny = (len > 1e-4f) ? ( dx / len) * 1.25f : 0.0f;
+					VkVertex q0 = a; q0.sx -= nx; q0.sy -= ny;
+					VkVertex q1 = a; q1.sx += nx; q1.sy += ny;
+					VkVertex q2 = b; q2.sx += nx; q2.sy += ny;
+					VkVertex q3 = b; q3.sx -= nx; q3.sy -= ny;
+					VkVertex t1[3] = { q0, q2, q1 };
+					VkVertex t2[3] = { q0, q3, q2 };
+					EmitClippedTriangle(t1, (curZTest && !dbgNoClip), sw, sh, verts);
+					EmitClippedTriangle(t2, (curZTest && !dbgNoClip), sw, sh, verts);
+				}
+				else if (vcount <= 4)
+				{
+					VkVertex v0 = makeV(0);
+					for (u32 k = 1; k + 1 < vcount; k++)
+					{
+						VkVertex tri[3] = { v0, makeV(k), makeV(k + 1) };
+						EmitClippedTriangle(tri, (curZTest && !dbgNoClip), sw, sh, verts);
+					}
+				}
+				else
+				{
+					for (u32 k = 0; k + 2 < vcount; k++)
+					{
+						VkVertex tri[3] = { makeV(k), makeV(k + 1), makeV(k + 2) };
+						EmitClippedTriangle(tri, (curZTest && !dbgNoClip), sw, sh, verts);
+					}
+				}
+
+				u32 added = (u32)verts.size() - firstV;
+				if (added > 0)
+				{
+					if (!batches.empty())
+					{
+						DrawBatch& last = batches.back();
+						if (last.pipeKey == pipeKey && last.tex == tex && last.samplerIdx == sidx && last.alphaTest == atest)
+						{
+							last.vertexCount += added;
+							pPoly = pPoly->pNext;
+							continue;
+						}
+					}
+					DrawBatch nb = { firstV, added, pipeKey, tex, sidx, atest };
+					batches.push_back(nb);
+				}
+
+				pPoly = pPoly->pNext;
 			}
-			pPoly = pPoly->pNext;
 		}
+	};
+
+	if (zEnabled && hudOffset > 0 && hudOffset <= numBuckets)
+	{
+		// 3D sahne (numBuckets .. hudOffset + 1): once opaklar (Z yazar), sonra seffaf/kafes/decal (Z okur)
+		emitBucketRange(numBuckets, hudOffset + 1, true, 0, true);
+		emitBucketRange(numBuckets, hudOffset + 1, true, 1, false);
+		// HUD / 2D katmani (hudOffset .. 0): derinlik kapali, orijinal sirayla
+		emitBucketRange(hudOffset, 0, false, 2, true);
+	}
+	else if (zEnabled)
+	{
+		emitBucketRange(numBuckets, 0, true, 0, true);
+		emitBucketRange(numBuckets, 0, true, 1, false);
+	}
+	else
+	{
+		emitBucketRange(numBuckets, 0, false, 2, true);
 	}
 
 	f32 minZ = 999.f, maxZ = -999.f, minR = 999.f, maxR = -999.f;
@@ -1354,8 +1857,59 @@ void VulkanBackend::EndScene(DXPOLY** sceneBuffer, i32 numBuckets, i32 hudOffset
 	g_lastHud = hudOffset;
 	g_lastMinZ = minZ; g_lastMaxZ = maxZ;
 	g_lastMinR = minR; g_lastMaxR = maxR;
-
+	if (GetAsyncKeyState(VK_F8) & 1)
+	{
+		char m[320];
+		sprintf(m, "STATS seen=%u verts=%u batches=%u minZ=%.6f maxZ=%.6f minR=%.6f maxR=%.6f",
+			seenP, (u32)verts.size(), (u32)batches.size(), minZ, maxZ, minR, maxR);
+		VkLog(m, 0);
+	}
+	
 	m_sceneRenderedThisFrame = true;
+}
+
+extern BINKSUMMARY g_BinkSummaryOne;
+#define G_MOVIE_BINK_ACTIVE (*reinterpret_cast<void**>(0x00AC0BA4))
+
+extern u32 g_LastMovieBlitW;
+extern u32 g_LastMovieBlitH;
+
+void ApplyFpsLimit()
+{
+	if (gFpsLimit <= 0)
+		return;
+
+	static LARGE_INTEGER sFreq = {};
+	static LARGE_INTEGER sLastTime = {};
+	if (sFreq.QuadPart == 0)
+	{
+		QueryPerformanceFrequency(&sFreq);
+		QueryPerformanceCounter(&sLastTime);
+		return;
+	}
+
+	const double targetSeconds = 1.0 / static_cast<double>(gFpsLimit);
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+
+	double elapsed = static_cast<double>(now.QuadPart - sLastTime.QuadPart) / static_cast<double>(sFreq.QuadPart);
+
+	// Kalan sure 2 ms'den fazlaysa CPU yormadan uyut
+	while ((targetSeconds - elapsed) > 0.002)
+	{
+		Sleep(1);
+		QueryPerformanceCounter(&now);
+		elapsed = static_cast<double>(now.QuadPart - sLastTime.QuadPart) / static_cast<double>(sFreq.QuadPart);
+	}
+
+	// Son milisaniyelerde tam kare suresi icin hassas bekleme
+	while (elapsed < targetSeconds)
+	{
+		QueryPerformanceCounter(&now);
+		elapsed = static_cast<double>(now.QuadPart - sLastTime.QuadPart) / static_cast<double>(sFreq.QuadPart);
+	}
+
+	sLastTime = now;
 }
 
 void VulkanBackend::Flip(void* fallbackSceneSurface)
@@ -1363,19 +1917,27 @@ void VulkanBackend::Flip(void* fallbackSceneSurface)
 	if (!m_initialized) return;
 	if (m_sceneRenderedThisFrame)
 	{
+		// 3D sahne basladiginda bir sonraki video icin boyut bilgisini sifirla
+		g_LastMovieBlitW = 0;
+		g_LastMovieBlitH = 0;
+
 		AppendSpideyUI(m_frameVerts, m_frameBatches);
 		AppendOverlayText(m_frameVerts, m_frameBatches);
 		PresentFrame(m_frameVerts, m_frameBatches, m_clearColor, m_clearDepth, m_clearZ);
 		m_frameVerts.clear();
 		m_frameBatches.clear();
 		m_sceneRenderedThisFrame = false;
+		ApplyFpsLimit();
 		return;
 	}
 	if (!fallbackSceneSurface) return;
 
+	u32 cropW = g_LastMovieBlitW;
+	u32 cropH = g_LastMovieBlitH;
+
 	std::vector<u8> rgba;
 	u32 w = 0, h = 0;
-	if (!ConvertSurfaceToRGBA8((LPDIRECTDRAWSURFACE7)fallbackSceneSurface, rgba, w, h) || w == 0 || h == 0)
+	if (!ConvertSurfaceToRGBA8((LPDIRECTDRAWSURFACE7)fallbackSceneSurface, rgba, w, h, cropW, cropH) || w == 0 || h == 0)
 		return;
 
 	if (m_movieTex.width != w || m_movieTex.height != h)
@@ -1391,12 +1953,28 @@ void VulkanBackend::Flip(void* fallbackSceneSurface)
 	}
 	UploadRGBA8(m_movieTex.image, w, h, rgba.data());
 
+	f32 targetAspect = (f32)w / (f32)h;
+	f32 winAspect = (f32)m_width / (f32)m_height;
+	f32 x0 = 0.0f, y0 = 0.0f, x1 = (f32)m_width, y1 = (f32)m_height;
+	if (winAspect > targetAspect)
+	{
+		f32 drawW = (f32)m_height * targetAspect;
+		x0 = ((f32)m_width - drawW) * 0.5f;
+		x1 = x0 + drawW;
+	}
+	else if (winAspect < targetAspect)
+	{
+		f32 drawH = (f32)m_width / targetAspect;
+		y0 = ((f32)m_height - drawH) * 0.5f;
+		y1 = y0 + drawH;
+	}
+
 	std::vector<VkVertex> verts;
 	std::vector<DrawBatch> batches;
-	VkVertex v0 = { 0, 0, 0, 1, 0xFFFFFFFF, 0, 0 };
-	VkVertex v1 = { (f32)m_width, 0, 0, 1, 0xFFFFFFFF, 1, 0 };
-	VkVertex v2 = { (f32)m_width, (f32)m_height, 0, 1, 0xFFFFFFFF, 1, 1 };
-	VkVertex v3 = { 0, (f32)m_height, 0, 1, 0xFFFFFFFF, 0, 1 };
+	VkVertex v0 = { x0, y0, 0, 1, 0xFFFFFFFF, 0, 0 };
+	VkVertex v1 = { x1, y0, 0, 1, 0xFFFFFFFF, 1, 0 };
+	VkVertex v2 = { x1, y1, 0, 1, 0xFFFFFFFF, 1, 1 };
+	VkVertex v3 = { x0, y1, 0, 1, 0xFFFFFFFF, 0, 1 };
 	verts.push_back(v0); verts.push_back(v1); verts.push_back(v2);
 	verts.push_back(v0); verts.push_back(v2); verts.push_back(v3);
 
@@ -1404,11 +1982,16 @@ void VulkanBackend::Flip(void* fallbackSceneSurface)
 	batches.push_back(b);
 	AppendOverlayText(verts, batches);
 	PresentFrame(verts, batches, 0xFF000000, 1.0f, false);
+	ApplyFpsLimit();
 }
 
 void VulkanBackend::PresentFrame(const std::vector<VkVertex>& verts, const std::vector<DrawBatch>& batches,
 	u32 clearColor, f32 clearDepth, bool clearZ)
 {
+	PumpWindowMessages();
+
+	
+	
 	static bool s_wasFg = true;
 	bool isFg = (GetForegroundWindow() == m_hwnd);
 	if (isFg != s_wasFg)
@@ -1438,42 +2021,92 @@ void VulkanBackend::PresentFrame(const std::vector<VkVertex>& verts, const std::
 			tryAcquire(*pJoystick);
 		}
 	}
-	if (IsIconic(m_hwnd) || m_width == 0 || m_height == 0) return;
+
+	// Odak kaybi veya simge durumu sirasinda swapchain/present bloklamasini atla, mesaj pompasini canli tut
+	if (!isFg || IsIconic(m_hwnd) || m_width == 0 || m_height == 0)
+	{
+		g_lastFrameTick = GetTickCount();
+		g_lastStage = "PresentFrame_unfocused";
+		Sleep(16);
+		PumpWindowMessages();
+		return;
+	}
+
 	RECT chkRc = {};
 	GetClientRect(m_hwnd, &chkRc);
-	if (chkRc.right <= chkRc.left || chkRc.bottom <= chkRc.top) return;
+	if (chkRc.right <= chkRc.left || chkRc.bottom <= chkRc.top)
+	{
+		g_lastFrameTick = GetTickCount();
+		return;
+	}
 
-	if (!m_swapchain)
+	if (!m_swapchain || s_needSwapchainRecreate)
 	{
 		RecreateSwapchain();
-		if (!m_swapchain) return;
+		if (!m_swapchain)
+		{
+			g_lastFrameTick = GetTickCount();
+			return;
+		}
 	}
 
 	g_lastFrameTick = GetTickCount();
 	g_lastStage = "PresentFrame_enter";
 
 	u32 fi = m_frameIndex;
-	pfn_vkWaitForFences(m_device, 1, &m_inFlight[fi], VK_TRUE, ~0ULL);
+	// Sonsuz (~0ULL) yerine 100ms timeout: hizli Alt+Tab gecislerinde main thread kilidini onler
+	VkResult fenceRes = pfn_vkWaitForFences(m_device, 1, &m_inFlight[fi], VK_TRUE, 100000000ULL);
+	if (fenceRes == VK_TIMEOUT)
+	{
+		PumpWindowMessages();
+		g_lastFrameTick = GetTickCount();
+		return;
+	}
 
 	uint32_t imgIdx = 0;
-	// Sonsuz (~0ULL) yerine 100ms timeout: Alt+Tab gecisinde kilitlenmeyi onler
 	VkResult acq = pfn_vkAcquireNextImageKHR(m_device, m_swapchain, 100000000ULL, m_imgAvail[fi], 0, &imgIdx);
 	if (acq == VK_ERROR_OUT_OF_DATE_KHR || acq == VK_SUBOPTIMAL_KHR)
 	{
-		RecreateSwapchain();
+		s_needSwapchainRecreate = true;
+		PumpWindowMessages();
+		g_lastFrameTick = GetTickCount();
 		return;
 	}
 	if (acq == VK_TIMEOUT || acq == VK_NOT_READY)
 	{
+		PumpWindowMessages();
+		g_lastFrameTick = GetTickCount();
 		return;
 	}
 	if (acq != VK_SUCCESS)
 	{
 		VkLog("vkAcquireNextImageKHR err", acq);
+		s_needSwapchainRecreate = true;
 		return;
 	}
 	pfn_vkResetFences(m_device, 1, &m_inFlight[fi]);
 
+	if (g_sumOn)
+	{
+		g_sumOn = false;
+		int n = 0;
+		for (auto& kv : g_texSum)
+		{
+			const TexSum& s = kv.second;
+			char m[300];
+			sprintf(m, "TEXSUM %p n=%u bm=%u flg=%02X box=(%.0f,%.0f)-(%.0f,%.0f) sz=%.3f..%.3f",
+				kv.first, s.count, s.bm, s.flg, s.minx, s.miny, s.maxx, s.maxy, s.minz, s.maxz);
+			VkLog(m, 0);
+			u32 an; i32 a3a, a3b, sa, sb2; f32 a4a, a4b;
+			if (GetPolyArgStat(kv.first, &an, &a3a, &a3b, &a4a, &a4b, &sa, &sb2))
+			{
+				sprintf(m, "   ARGS %p a3=%d..%d a4=%.4f..%.4f slot=%d..%d", kv.first, a3a, a3b, a4a, a4b, sa, sb2);
+				VkLog(m, 0);
+			}
+			if (n++ < 60 && IsLiveSoftSurface(kv.first)) DumpTexBmp(kv.first);
+		}
+		VkLog("SUMMARY END", 0);
+	}
 	if (!verts.empty() && m_vbMapped[fi])
 		memcpy(m_vbMapped[fi], verts.data(), verts.size() * sizeof(VkVertex));
 
@@ -1524,7 +2157,8 @@ void VulkanBackend::PresentFrame(const std::vector<VkVertex>& verts, const std::
 				lastPipe = pipe;
 			}
 			VkDescriptorSet ds = GetDescriptorSet(b.tex, b.samplerIdx);
-			if (ds && ds != lastDs)
+			if (!ds) continue;
+			if (ds != lastDs)
 			{
 				pfn_vkCmdBindDescriptorSets(cmd, 0, m_pipeLayout, 0, 1, &ds, 0, 0);
 				lastDs = ds;
@@ -1568,7 +2202,7 @@ void VulkanBackend::PresentFrame(const std::vector<VkVertex>& verts, const std::
 		VkLog(msg, m_width * 10000 + m_height);
 	}
 	if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR)
-		RecreateSwapchain();
+		s_needSwapchainRecreate = true;
 
 	m_frameIndex = (m_frameIndex + 1) % MAX_FRAMES;
 }

@@ -43,6 +43,11 @@ EXPORT i32 gActionMapRelated;
 char* STR_KB_CONFIG = "keyboard configuration";
 char* STR_JOY_CONFIG = "joystick configuration";
 
+#ifdef _WIN32
+typedef u32 (__cdecl* Fn_ExeSFX_Play)(u32 sfxId, i32 vol, i32 pan);
+static auto Exe_SFX_Play = reinterpret_cast<Fn_ExeSFX_Play>(0x00471C50);
+#endif
+
 EXPORT i32 gShellTitleBarRelated;
 
 // @MEDIUMTODO
@@ -75,6 +80,20 @@ void PCSHELL_DoControllerConfig(bool)
 
 // @Ok
 // @Ok
+
+
+
+static const char* GetFpsLimitLabel(i32 fps)
+{
+	switch (fps)
+	{
+	case 30:  return "30 FPS";
+	case 120: return "120 FPS";
+	case 60:
+	default:  return "60 FPS";
+	}
+}
+
 void PCSHELL_DoDisplayOptions(void)
 {
 #ifdef _WIN32
@@ -101,7 +120,7 @@ void PCSHELL_DoDisplayOptions(void)
 	SpideyUI::Init();
 	SpideyUI::EnsureGameFontsLoaded();
 	SpideyUI::SetSfxCallback([](u32 sfxId, u32 vol, i32 pan) {
-		SFX_Play(sfxId, vol, pan);
+		Exe_SFX_Play(sfxId, (i32)vol, pan);
 	});
 
 	// Sistemdeki gecerli ekran cozunurluklerini topla
@@ -176,9 +195,20 @@ void PCSHELL_DoDisplayOptions(void)
 		}
 	}
 
+	const i32 kFpsOptions[3] = { 30, 60, 120 };
+	i32 fpsIdx = 1; // Varsayilan 60 FPS
+	for (i32 i = 0; i < 3; i++)
+	{
+		if (kFpsOptions[i] == gFpsLimit)
+		{
+			fpsIdx = i;
+			break;
+		}
+	}
+
 	i32 pendingMode = gDisplayMode;
 	i32 selectedLine = 0;
-	const i32 kNumLines = 4;
+	const i32 kNumLines = 5;
 
 	f32 titleX = -120.0f;
 	const f32 targetTitleX = 36.0f;
@@ -214,27 +244,27 @@ void PCSHELL_DoDisplayOptions(void)
 		if (in.upPressed)
 		{
 			selectedLine = (selectedLine + kNumLines - 1) % kNumLines;
-			SFX_Play(0x1D, 0x1800, 0);
+			Exe_SFX_Play(0x02, 0x1800, 0);
 		}
 
 		if (in.downPressed)
 		{
 			selectedLine = (selectedLine + 1) % kNumLines;
-			SFX_Play(0x1D, 0x1800, 0);
+			Exe_SFX_Play(0x02, 0x1800, 0);
 		}
 
 		if (in.backPressed || in.mouseRightClicked)
 		{
-			SFX_Play(0x23, 0x2000, 0);
+			Exe_SFX_Play(0x23, 0x2000, 0);
 			SpideyUI::Shutdown();
 			break;
 		}
 
-		// 1. Ust baslik cubugu ve sol ust mavi parilti seridi
+		// 1. Ust baslik cubugu
 		SpideyUI::DrawTitleBar("Display Options", titleX, targetTitleX, 20.0f);
 
-		// 2. Orta kisimdaki yari saydam lacivert panel ve cift cizgili cerceve
-		SpideyUI::DrawMenuPanel(72.0f, 94.0f);
+		// 2. 5 satirlik secenek paneli
+		SpideyUI::DrawMenuPanel(72.0f, 118.0f);
 
 		// 3. Secenek satirlari
 		char resBuf[32];
@@ -249,26 +279,38 @@ void PCSHELL_DoDisplayOptions(void)
 			resIdx = (resIdx + resCount + delta) % resCount;
 			curW = resList[resIdx].w;
 			curH = resList[resIdx].h;
+			Exe_SFX_Play(0x02, 0x1800, 0);
 		}
 
 		if (SpideyUI::OptionCycle(1, selectedLine, 102.0f,
 			"Color Depth", bppBuf, "", delta))
 		{
 			curBpp = (curBpp == 32) ? 16 : 32;
+			Exe_SFX_Play(0x02, 0x1800, 0);
 		}
 
 		if (SpideyUI::OptionCycle(2, selectedLine, 123.0f,
 			"Display Mode", GetDisplayModeLabel(pendingMode), "", delta))
 		{
 			pendingMode = (pendingMode + 3 + delta) % 3;
+			Exe_SFX_Play(0x02, 0x1800, 0);
 		}
 
-		if (SpideyUI::ActionItem(3, selectedLine, 144.0f,
+		if (SpideyUI::OptionCycle(3, selectedLine, 144.0f,
+			"FPS Limit", GetFpsLimitLabel(kFpsOptions[fpsIdx]), "", delta))
+		{
+			fpsIdx = (fpsIdx + 3 + delta) % 3;
+			Exe_SFX_Play(0x02, 0x1800, 0);
+		}
+
+		if (SpideyUI::ActionItem(4, selectedLine, 165.0f,
 			"DONE", ""))
 		{
 			gDisplayMode = pendingMode;
+			gFpsLimit    = kFpsOptions[fpsIdx];
 			DXINIT_SetDisplayOptions(curW, curH, curBpp, 0, 0);
 			SaveDisplayConfig();
+			Exe_SFX_Play(0x02, 0x2000, 0);
 			SpideyUI::Shutdown();
 			break;
 		}
@@ -276,6 +318,201 @@ void PCSHELL_DoDisplayOptions(void)
 		SpideyUI::EndFrame();
 
 		// Arka plan sahnesini ciz ve Flip asamasinda SpideyUI komutlarini Vulkan ile bas
+		if (!*pSceneRelated)
+			Exe_BeginScene(1u, -1);
+
+		Exe_NormalFont();
+		Exe_DrawBackground();
+
+		if (*pSceneRelated)
+			Exe_EndScene(1);
+	}
+#endif
+}
+
+void PCSHELL_DoMusicAndSoundOptions(void)
+{
+#ifdef _WIN32
+	typedef void (__cdecl* Fn_Void)(void);
+	typedef void (__cdecl* Fn_BeginScene)(u32, i32);
+	typedef void (__cdecl* Fn_EndScene)(i32);
+
+	auto Exe_BeginScene     = reinterpret_cast<Fn_BeginScene>(0x00505E00);
+	auto Exe_EndScene       = reinterpret_cast<Fn_EndScene>(0x00506160);
+	auto Exe_NormalFont     = reinterpret_cast<Fn_Void>(0x00430880);
+	auto Exe_DrawBackground = reinterpret_cast<Fn_Void>(0x0048DA90);
+
+	u32* pResX         = reinterpret_cast<u32*>(0x006B78E4);
+	u32* pResY         = reinterpret_cast<u32*>(0x006B78E8);
+	u8*  pSceneRelated = reinterpret_cast<u8*>(0x00AC08C4);
+
+	
+	
+	if (*pSceneRelated)
+	{
+		Exe_EndScene(1);
+	}
+
+	SpideyUI::Init();
+	SpideyUI::EnsureGameFontsLoaded();
+	SpideyUI::SetSfxCallback([](u32 sfxId, u32 vol, i32 pan) {
+		Exe_SFX_Play(sfxId, (i32)vol, pan);
+	});
+
+	// Geri tusuna basilirsa eski degerlere donebilmek icin yedek al
+	i32 origMusicSfx = gMusicSfxLevel;
+	i32 origVoice    = gVoiceLevel;
+	i32 origMovie    = gMovieLevel;
+	i32 origMono     = gAudioMono;
+
+	i32 selectedLine = 0;
+	const i32 kNumLines = 5;
+
+	f32 titleX = -120.0f;
+	const f32 targetTitleX = 36.0f;
+	DWORD lastTick = GetTickCount();
+
+	// Giris tuslari basili kaldiysa ilk karede tetiklenmesini engelle
+	SpideyUI::BeginFrame(
+		gDxResolutionX ? gDxResolutionX : 640,
+		gDxResolutionY ? gDxResolutionY : 480,
+		0.016f);
+	SpideyUI::EndFrame();
+
+	while (true)
+	{
+		MSG msg;
+		while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE))
+		{
+			TranslateMessage(&msg);
+			DispatchMessageA(&msg);
+		}
+		Sleep(8);
+
+		DWORD nowTick = GetTickCount();
+		f32 dt = (f32)(nowTick - lastTick) / 1000.0f;
+		lastTick = nowTick;
+
+		u32 scrW = (*pResX > 0) ? *pResX : (gDxResolutionX ? (u32)gDxResolutionX : 640);
+		u32 scrH = (*pResY > 0) ? *pResY : (gDxResolutionY ? (u32)gDxResolutionY : 480);
+
+		SpideyUI::BeginFrame(scrW, scrH, dt);
+		const SpideyUI::InputState& in = SpideyUI::GetInput();
+
+		if (in.upPressed)
+		{
+			selectedLine = (selectedLine + kNumLines - 1) % kNumLines;
+			Exe_SFX_Play(0x02, 0x1800, 0);
+		}
+
+		if (in.downPressed)
+		{
+			selectedLine = (selectedLine + 1) % kNumLines;
+			Exe_SFX_Play(0x02, 0x1800, 0);
+		}
+
+		if (in.backPressed || in.mouseRightClicked)
+		{
+			gMusicSfxLevel = origMusicSfx;
+			gVoiceLevel    = origVoice;
+			gMovieLevel    = origMovie;
+			gAudioMono     = origMono;
+			ApplyAudioConfig();
+
+			Exe_SFX_Play(0x23, 0x2000, 0);
+			SpideyUI::Shutdown();
+			break;
+		}
+		
+		static u32 testSfxId = 0x01;
+		if (GetAsyncKeyState(VK_F2) & 1)
+		{
+			testSfxId++;
+			Exe_SFX_Play(testSfxId, 0x2000, 0);
+			char dbg[64];
+			std::snprintf(dbg, sizeof(dbg), "[SFX TEST] ID = 0x%02X (%u)\n", testSfxId, testSfxId);
+			OutputDebugStringA(dbg);
+		}
+
+		// 1. Modern koyu ust baslik cubugu
+		SpideyUI::DrawTitleBar("Music and Sound", titleX, targetTitleX, 20.0f);
+
+		// 2. 5 satirlik secenek paneli
+		SpideyUI::DrawMenuPanel(72.0f, 118.0f);
+
+		// 3. Ses kaydiricilari (imlecli ve yuzde gostergeli)
+		if (SpideyUI::OptionSlider(0, selectedLine, 82.0f,
+			"Music and SFX Level", gMusicSfxLevel, 0, 100, 5, ""))
+		{
+			ApplyAudioConfig();
+		}
+
+		if (SpideyUI::OptionSlider(1, selectedLine, 103.0f,
+			"Voice Level", gVoiceLevel, 0, 100, 5, ""))
+		{
+			ApplyAudioConfig();
+		}
+
+		if (SpideyUI::OptionSlider(2, selectedLine, 124.0f,
+			"Movie Level", gMovieLevel, 0, 100, 5, ""))
+		{
+			ApplyAudioConfig();
+		}
+
+		// 4. Audio Output (Stereo / Mono) - Slider'larla birebir ayni X hizasinda
+		{
+			constexpr f32 vy   = 145.0f;
+			constexpr f32 rowY = vy - 2.0f;
+			constexpr f32 rowH = 19.0f;
+
+			if (in.mouseMoved && in.mouseVirtualY >= rowY && in.mouseVirtualY <= (rowY + rowH))
+			{
+				if (selectedLine != 3)
+				{
+					selectedLine = 3;
+				}
+			}
+
+			bool isSel = (selectedLine == 3);
+			if (isSel)
+			{
+				SpideyUI::DrawQuad(116.0f, rowY, 378.0f, rowH, 0x483B58B8, SpideyUI::BlendMode::Alpha);
+				SpideyUI::DrawQuad(116.0f, rowY, 378.0f, 1.0f, 0x447C98F0, SpideyUI::BlendMode::Alpha);
+				SpideyUI::DrawQuad(116.0f, rowY + rowH - 1.0f, 378.0f, 1.0f, 0x447C98F0, SpideyUI::BlendMode::Alpha);
+				SpideyUI::DrawQuad(116.0f, rowY, 2.5f, rowH, 0xFFE62429, SpideyUI::BlendMode::Alpha);
+
+				if (in.leftPressed || in.rightPressed ||
+					(in.mouseLeftClicked && in.mouseVirtualY >= rowY && in.mouseVirtualY <= (rowY + rowH)))
+				{
+					gAudioMono ^= 1;
+					ApplyAudioConfig();
+					Exe_SFX_Play(0x1D, 0x1800, 0);
+				}
+			}
+
+			u32 cTop = isSel ? 0xFFFFFFFF : 0xFF8390CF;
+			u32 cBot = isSel ? 0xFFB8C4F8 : 0xFF4F5A92;
+			SpideyUI::DrawText(126.0f, vy, "Audio Output", false, cTop, cBot, SpideyUI::Align::Left, 1.0f);
+
+			char modeBuf[32];
+			std::snprintf(modeBuf, sizeof(modeBuf), "< %s >", GetAudioModeLabel(gAudioMono));
+			SpideyUI::DrawText(292.0f, vy, modeBuf, false,
+				isSel ? 0xFFFFD866 : cTop, cBot, SpideyUI::Align::Left, 1.0f);
+		}
+
+		// 5. DONE onay butonu
+		if (SpideyUI::ActionItem(4, selectedLine, 168.0f,
+			"DONE", ""))
+		{
+			ApplyAudioConfig();
+			SaveDisplayConfig();
+			Exe_SFX_Play(0x1D, 0x2000, 0);
+			SpideyUI::Shutdown();
+			break;
+		}
+
+		SpideyUI::EndFrame();
+
 		if (!*pSceneRelated)
 			Exe_BeginScene(1u, -1);
 
@@ -521,6 +758,7 @@ void patch_PCShell(void)
 {
 	// Hook PCSHELL_DoDisplayOptions in SpideyPC.exe
 	PATCH_PUSH_RET(0x0050D9B0, PCSHELL_DoDisplayOptions);
+	PATCH_PUSH_RET(0x004977D0, PCSHELL_DoMusicAndSoundOptions);
 }
 
 void validate_SActionMap(void)

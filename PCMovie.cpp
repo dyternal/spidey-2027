@@ -53,6 +53,19 @@ EXPORT LPDIRECTDRAW7 g_MovieDD7;
 EXPORT LPDIRECTDRAWSURFACE7 g_MovieDD7Surface;
 EXPORT i32 g_MoviePrimarySurfaceType;
 
+static void ClearSceneSurfaceBlack(void)
+{
+#ifdef _WIN32
+	if (!g_pDDS_Scene)
+		return;
+
+	DDBLTFX bltFx;
+	memset(&bltFx, 0, sizeof(bltFx));
+	bltFx.dwSize = sizeof(bltFx);
+	bltFx.dwFillColor = 0;
+	g_pDDS_Scene->Blt(0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &bltFx);
+#endif
+}
 
 // @Ok
 // @Matching
@@ -70,31 +83,53 @@ void INLINE CloseMovieFile(void)
 
 		G_MOVIE_BINK_RELATED = 0;
 	}
+
+#ifdef _WIN32
+	if (g_MovieDD7Surface)
+	{
+		g_MovieDD7Surface->Release();
+		g_MovieDD7Surface = 0;
+	}
+	ClearSceneSurfaceBlack();
+#endif
 }
 
-// @Ok
 INLINE u8 CreateMovieSurface(void)
 {
 #ifdef _WIN32
+	if (g_MovieDD7Surface)
+	{
+		g_MovieDD7Surface->Release();
+		g_MovieDD7Surface = 0;
+	}
+
+	ClearSceneSurfaceBlack();
 
 	DDSURFACEDESC2 v12;
 	memset(&v12, 0, sizeof(v12));
-
 	v12.dwSize = sizeof(v12);
-	v12.dwFlags = 7;
-	v12.ddsCaps.dwCaps = 64;
+	v12.dwFlags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT;
+	v12.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY;
 	v12.dwWidth = g_BinkSummaryOne.Width;
 	v12.dwHeight = g_BinkSummaryOne.Height;
 
-	HRESULT hr = g_MovieDD7->CreateSurface(
-			&v12,
-			&g_MovieDD7Surface, 0);
+	// g_pDDS_Scene ile birebir ayni piksel formatini kullan (RGB555/RGB565 kaymasini onler)
+	v12.ddpfPixelFormat.dwSize = sizeof(DDPIXELFORMAT);
+	if (g_pDDS_Scene && SUCCEEDED(g_pDDS_Scene->GetPixelFormat(&v12.ddpfPixelFormat)))
+	{
+		// format alindi
+	}
+	else
+	{
+		v12.dwFlags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH;
+	}
+
+	HRESULT hr = g_MovieDD7->CreateSurface(&v12, &g_MovieDD7Surface, 0);
 	D3D_ERROR_LOG_AND_QUIT(hr);
 
 	g_MoviePrimarySurfaceType = BinkDDSurfaceType(g_MovieDD7Surface);
 	if (g_MoviePrimarySurfaceType == -1 || !g_MoviePrimarySurfaceType)
 		DXERR_printf("Bink: Unsupported primary surface format %d.", g_MoviePrimarySurfaceType);
-
 #endif
 	return 1;
 }
@@ -138,14 +173,15 @@ INLINE i32 NextMovieFrame(void)
 	D3D_ERROR_LOG_AND_QUIT(v2);
 
 
+	RECT dstRect = { 0, 0, (LONG)g_BinkSummaryOne.Width, (LONG)g_BinkSummaryOne.Height };
 	DDBLTFX v7;
 	memset(&v7, 0, sizeof(v7));
 	v7.dwSize = sizeof(v7);
 	HRESULT v4 = g_pDDS_Scene->Blt(
-			0,
+			&dstRect,
 			g_MovieDD7Surface,
 			0,
-			0x1000000,
+			DDBLT_WAIT,
 			&v7);
 
 	D3D_ERROR_LOG_AND_QUIT(v4);
@@ -442,6 +478,9 @@ void patch_PCMovie(void)
 	PATCH_PUSH_RET(0x0050AC90, PCMOVIE_InitOnce);
 	PATCH_PUSH_RET(0x0050AF30, PCMOVIE_OpenPKR);
 	PATCH_PUSH_RET(0x0050B080, PCMOVIE_ClosePKR);
-
 	PATCH_PUSH_RET(0x0050B0F0, PCMOVIE_Init);
+	// SpideyPC.exe icindeki adresleri kendi sembol tablonuza gore dogrulayin:
+	PATCH_PUSH_RET(0x0050B130, PCMOVIE_Play);
+	PATCH_PUSH_RET(0x0050B1B0, PCMOVIE_NextFrame);
+	PATCH_PUSH_RET(0x0050B200, PCMOVIE_Stop);
 }

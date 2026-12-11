@@ -17,9 +17,10 @@ struct VkTexEntry
 	VkImage image;
 	VkDeviceMemory memory;
 	VkImageView view;
+	VkDescriptorSet descSets[8];
 	u32 width;
 	u32 height;
-	VkDescriptorSet descSets[8];
+	bool hasColorKey;
 };
 
 struct DrawBatch
@@ -53,7 +54,7 @@ public:
 
 private:
 	static const u32 MAX_FRAMES = 2;
-	static const u32 MAX_VERTICES = 131072;
+	static const u32 MAX_VERTICES = 262144;
 
 	bool LoadVulkan();
 	bool CreateSwapchain(u32 width, u32 height);

@@ -7,6 +7,19 @@
 
 #include <cstring>
 
+#include <map>
+#include <cmath>
+struct PolyArgStat { u32 n = 0; i32 minA3 = 0x7FFFFFFF, maxA3 = -0x7FFFFFFF; f32 minA4 = 1e9f, maxA4 = -1e9f; i32 minSlot = 0x7FFFFFFF, maxSlot = -0x7FFFFFFF; };
+static std::map<void*, PolyArgStat> g_polyArgs;
+bool GetPolyArgStat(void* tex, u32* n, i32* a3min, i32* a3max, f32* a4min, f32* a4max, i32* smin, i32* smax)
+{
+	auto it = g_polyArgs.find(tex);
+	if (it == g_polyArgs.end()) return false;
+	const PolyArgStat& s = it->second;
+	*n = s.n; *a3min = s.minA3; *a3max = s.maxA3; *a4min = s.minA4; *a4max = s.maxA4; *smin = s.minSlot; *smax = s.maxSlot;
+	return true;
+}
+
 EXPORT volatile u32 g_dbgDrawPolyCalls = 0;
 EXPORT volatile u32 g_dbgBadSlot = 0;
 EXPORT volatile i32 g_dbgLastBadSlot = 0;
@@ -673,6 +686,7 @@ EXPORT void gsub_514DB0(LPVOID,
 void DXPOLY_BeginScene(void)
 {
 #ifdef _WIN32
+	g_polyArgs.clear();
 	DXPOLY** sb = reinterpret_cast<DXPOLY**>(0x006B7AA0);
 	u8& inScene = *reinterpret_cast<u8*>(0x006BBAA4);
 	print_if_false(inScene == 0, "nested BeginScene() calls!");
@@ -687,11 +701,7 @@ void DXPOLY_BeginScene(void)
 
 // @NotOk
 // need the low graphics stuff
-void DXPOLY_DrawPoly(
-		DXPOLY* pPoly,
-		i32 a2,
-		i32,
-		f32)
+void DXPOLY_DrawPoly(DXPOLY* pPoly, i32 a2, i32 a3, f32 a4)
 {
 #ifdef _WIN32
 	DXPOLY** sb = reinterpret_cast<DXPOLY**>(0x006B7AA0);
@@ -699,12 +709,24 @@ void DXPOLY_DrawPoly(
 	if ( !inScene )
 		DXERR_printf("drawing outside scene\r\n");
 	print_if_false(a2 <= 4096, "Invalid forced slot number!");
+
+	{
+		PolyArgStat& s = g_polyArgs[pPoly->field_4];
+		s.n++;
+		if (a3 < s.minA3) s.minA3 = a3;  if (a3 > s.maxA3) s.maxA3 = a3;
+		if (a4 < s.minA4) s.minA4 = a4;  if (a4 > s.maxA4) s.maxA4 = a4;
+		if (a2 < s.minSlot) s.minSlot = a2;  if (a2 > s.maxSlot) s.maxSlot = a2;
+	}
+
 	if (a2 < 0)
 	{
 		i32 minBucket = (gHudOffset > 0 && gHudOffset < 4095) ? (gHudOffset + 1) : 1;
 		i32 span = 4096 - minBucket;
-		f32 z = pPoly->field_10[0].field_8;
-		if (z < 0.0f) z = 0.0f;
+		// Use the polygon's farthest vertex, like the original caller's v26
+		f32 z = 0.0f;
+		u32 vc = (u32)pPoly->field_C; if (vc > 64) vc = 64;
+		for (u32 k = 0; k < vc; k++)
+			if (pPoly->field_10[k].field_8 > z) z = pPoly->field_10[k].field_8;
 		if (z > 1.0f) z = 1.0f;
 		a2 = minBucket + (i32)(z * (f32)span);
 		if (a2 > 4096) a2 = 4096;
@@ -734,10 +756,13 @@ void gsub_514ED0(void)
 	printf("void gsub_514ED0(void)");
 }
 
+void FlushDeferredSurfaces();
+
 // @Ok
 void DXPOLY_EndScene(bool a1)
 {
 #ifdef _WIN32
+	FlushDeferredSurfaces();
 	DXPOLY** sb = reinterpret_cast<DXPOLY**>(0x006B7AA0);
 	u8& inScene = *reinterpret_cast<u8*>(0x006BBAA4);
 	if (inScene)

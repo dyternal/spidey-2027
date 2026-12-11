@@ -95,6 +95,7 @@ int main() {
 
     printf("SpideyPC.exe (PID: %lu) baslatiliyor...\n", pi.dwProcessId);
     fflush(stdout);
+    //getchar();
 
     ResumeThread(pi.hThread);
 

@@ -117,6 +117,14 @@ namespace SpideyUI
 	bool ActionItem(i32 index, i32& selectedIndex, f32 vy,
 		const char* label, const char* description);
 	void DrawStatusFooter(const char* description, f32 vy = 185.0f);
+	
+	void PlayNavSfx();
+	void PlayConfirmSfx();
+	void PlayBackSfx();
+
+	bool OptionSlider(i32 index, i32& selectedIndex, f32 vy,
+		const char* label, i32& value, i32 minVal, i32 maxVal, i32 step,
+		const char* description);
 
 	// VulkanBackend tarafindan okunacak komut listesi
 	const std::vector<UIQuadCmd>& GetDrawCommands();

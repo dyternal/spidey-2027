@@ -418,37 +418,60 @@ namespace SpideyUI
 		}
 	}
 
-	void DrawTitleBar(const char* title, f32& currentX, f32 targetX, f32 vy)
+void DrawTitleBar(const char* title, f32& currentX, f32 targetX, f32 vy)
 	{
-		if (currentX < targetX)
+		f32 effectiveTargetX = (targetX < 85.0f) ? 90.0f : targetX;
+		currentX += (effectiveTargetX - currentX) * (std::min)(1.0f, gCtx.dt * 14.0f);
+
+		// 1. Dikey cizgi izi birakmayan (bindirmesiz) puruzsuz yatay isik huzmesi
+		constexpr i32 kSteps  = 64;
+		constexpr f32 kTotalW = 430.0f; // Yazinin sonuna kadar uzanir
+		constexpr f32 kSegW   = kTotalW / (f32)kSteps;
+		f32 centerY = vy + 7.5f;
+
+		for (i32 i = 0; i < kSteps; i++)
 		{
-			f32 step = 680.0f * gCtx.dt;
-			currentX += step;
-			if (currentX > targetX)
-				currentX = targetX;
+			f32 t = (f32)i / (f32)kSteps;
+			// Baslangicta tam parlak, saga dogru yumusak sönümleme
+			f32 fade = (1.0f - t);
+			fade = fade * fade * (1.25f - 0.25f * t);
+			if (fade > 1.0f) fade = 1.0f;
+			if (fade < 0.0f) fade = 0.0f;
+
+			// Dikey cizgi olusmamasi icin tam bitisik koordinat (bindirme yok)
+			f32 x0 = std::floor((f32)i * kSegW);
+			f32 x1 = std::floor((f32)(i + 1) * kSegW);
+			f32 w  = x1 - x0;
+			if (w <= 0.0f) continue;
+
+			u32 aOuter = (u32)(fade * 115.0f);
+			u32 aMid   = (u32)(fade * 175.0f);
+			u32 aCore  = (u32)(fade * 230.0f);
+
+			// Dis genis mor-mavi hale
+			DrawQuad(x0, centerY - 11.0f, w, 22.0f, (aOuter << 24) | 0x3446B8, BlendMode::Alpha);
+			// Orta parlak cizgi bandi
+			DrawQuad(x0, centerY - 4.5f,  w, 9.0f,  (aMid   << 24) | 0x5A74E6, BlendMode::Alpha);
+			// Tam ortadaki ince beyaz-lavanta cekirdek
+			DrawQuad(x0, centerY - 1.5f,  w, 3.0f,  (aCore  << 24) | 0xCFD8FF, BlendMode::Alpha);
 		}
 
-		f32 textW = MeasureText(title, true, 1.0f);
-		f32 barW = currentX + textW + 46.0f;
-		f32 barY = vy - 5.0f;  // Ust kenar icin nefes payi
-		f32 barH = 36.0f;      // 'p' ve 'y' kuyruklarini tamamen kapsayacak yukseklik
+		// 2. Basligi BUYUK HARFE cevir
+		char upperTitle[128];
+		size_t len = std::strlen(title);
+		if (len >= sizeof(upperTitle)) len = sizeof(upperTitle) - 1;
+		for (size_t i = 0; i < len; i++)
+		{
+			char c = title[i];
+			upperTitle[i] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
+		}
+		upperTitle[len] = '\0';
 
-		DrawGradientQuad(0.0f, barY, barW, barH,
-			0x903044A8, 0x003044A8,
-			0x903044A8, 0x003044A8,
-			BlendMode::Additive);
-
-		DrawGradientQuad(0.0f, barY, barW, 1.0f,
-			0xC08898F0, 0x008898F0,
-			0xC08898F0, 0x008898F0,
-			BlendMode::Alpha);
-
-		DrawGradientQuad(0.0f, barY + barH - 1.0f, barW, 1.0f,
-			0xC08898F0, 0x008898F0,
-			0xC08898F0, 0x008898F0,
-			BlendMode::Alpha);
-
-		DrawText(currentX, vy, title, true, 0xFFFFFFFF, 0xFF8A96D8, Align::Left, 1.0f);
+		// 3. Orijinaldeki gibi keskin sag-alt siyah golge + beyaz yazi
+		constexpr f32 kScale = 1.18f;
+		DrawText(currentX + 2.0f, vy + 2.0f, upperTitle, false, 0xFF000000, 0xFF000000, Align::Left, kScale);
+		DrawText(currentX - 0.8f, vy - 0.8f, upperTitle, false, 0xFF050712, 0xFF050712, Align::Left, kScale);
+		DrawText(currentX,        vy,        upperTitle, false, 0xFFFFFFFF, 0xFFE6ECFF, Align::Left, kScale);
 	}
 
 	void DrawMenuPanel(f32 vy, f32 vh)
@@ -482,7 +505,7 @@ namespace SpideyUI
 			if (selectedIndex != index)
 			{
 				selectedIndex = index;
-				TriggerSfx(0x1D, 0x1800);
+
 			}
 		}
 
@@ -494,12 +517,10 @@ namespace SpideyUI
 			if (gCtx.input.leftPressed)
 			{
 				outDelta = -1;
-				TriggerSfx(0x1D, 0x2000);
 			}
 			else if (gCtx.input.rightPressed || gCtx.input.acceptPressed || gCtx.input.mouseLeftClicked)
 			{
 				outDelta = 1;
-				TriggerSfx(0x1D, 0x2000);
 			}
 		}
 
@@ -559,6 +580,122 @@ namespace SpideyUI
 			return;
 
 		DrawText(256.0f, vy, description, false, 0xFF8A96D8, 0xFF545E96, Align::Center, 0.88f);
+	}
+	
+	void PlayNavSfx()     { TriggerSfx(0x1D, 0x1800); }
+	void PlayConfirmSfx() { TriggerSfx(0x1D, 0x2000); }
+	void PlayBackSfx()    { TriggerSfx(0x23, 0x2000); }
+
+	bool OptionSlider(i32 index, i32& selectedIndex, f32 vy,
+		const char* label, i32& value, i32 minVal, i32 maxVal, i32 step,
+		const char* description)
+	{
+		constexpr f32 kRowX   = 116.0f;
+		constexpr f32 kRowW   = 378.0f;
+		constexpr f32 kLabelX = 126.0f;
+		constexpr f32 kBarX   = 292.0f;
+		constexpr f32 kBarW   = 140.0f;
+		constexpr f32 kBarH   = 6.0f;
+
+		// Metin merkezi (vy + 7.5f) ile tam ortali satir kutusu
+		f32 rowY = vy - 2.0f;
+		f32 rowH = 19.0f;
+
+		if (gCtx.input.mouseMoved &&
+			gCtx.input.mouseVirtualY >= rowY &&
+			gCtx.input.mouseVirtualY <= (rowY + rowH))
+		{
+			if (selectedIndex != index)
+			{
+				selectedIndex = index;
+				TriggerSfx(0x1D, 0x1800);
+			}
+		}
+
+		bool isSelected = (selectedIndex == index);
+		i32 prevVal = value;
+
+		bool inBarY = (gCtx.input.mouseVirtualY >= rowY && gCtx.input.mouseVirtualY <= (rowY + rowH));
+		bool inBarX = (gCtx.input.mouseVirtualX >= (kBarX - 6.0f) && gCtx.input.mouseVirtualX <= (kBarX + kBarW + 6.0f));
+
+		if (isSelected)
+		{
+			gCtx.activeDescription = description;
+
+			if (gCtx.input.leftPressed)
+				value -= step;
+			else if (gCtx.input.rightPressed)
+				value += step;
+			else if (gCtx.input.mouseLeftClicked && inBarX && inBarY)
+			{
+				f32 ratio = (gCtx.input.mouseVirtualX - kBarX) / kBarW;
+				if (ratio < 0.0f) ratio = 0.0f;
+				if (ratio > 1.0f) ratio = 1.0f;
+				i32 raw = minVal + (i32)std::round(ratio * (f32)(maxVal - minVal));
+				value = ((raw + step / 2) / step) * step;
+			}
+
+			if (value < minVal) value = minVal;
+			if (value > maxVal) value = maxVal;
+		}
+
+		// 1. Secili satir icin gorunur vurgu kutusu ve sol kirmizi serit
+		if (isSelected)
+		{
+			DrawQuad(kRowX, rowY, kRowW, rowH, 0x483B58B8, BlendMode::Alpha);
+			DrawQuad(kRowX, rowY, kRowW, 1.0f, 0x447C98F0, BlendMode::Alpha);
+			DrawQuad(kRowX, rowY + rowH - 1.0f, kRowW, 1.0f, 0x447C98F0, BlendMode::Alpha);
+			DrawQuad(kRowX, rowY, 2.5f, rowH, 0xFFE62429, BlendMode::Alpha);
+		}
+
+		// 2. Etiket yazisi
+		u32 colTop = isSelected ? 0xFFFFFFFF : 0xFF8390CF;
+		u32 colBot = isSelected ? 0xFFB8C4F8 : 0xFF4F5A92;
+		DrawText(kLabelX, vy, label, false, colTop, colBot, Align::Left, 1.0f);
+
+		// 3. Slider kanali (metnin dikey ortasina hizali: vy + 4.5f)
+		f32 barY = vy + 4.5f;
+		DrawQuad(kBarX - 1.0f, barY - 1.0f, kBarW + 2.0f, kBarH + 2.0f,
+			isSelected ? 0xCC6B82D6 : 0x88354275, BlendMode::Alpha);
+		DrawQuad(kBarX, barY, kBarW, kBarH, 0xEE060918, BlendMode::Alpha);
+
+		for (i32 q = 1; q <= 3; q++)
+		{
+			f32 tickX = kBarX + (kBarW * (f32)q * 0.25f);
+			DrawQuad(tickX, barY + 1.0f, 1.0f, kBarH - 2.0f, 0x446E82C8, BlendMode::Alpha);
+		}
+
+		// 4. Dolgu cubugu
+		f32 t = (maxVal > minVal) ? ((f32)(value - minVal) / (f32)(maxVal - minVal)) : 0.0f;
+		f32 fillW = kBarW * t;
+		if (fillW > 0.5f)
+		{
+			u32 fillTop = isSelected ? 0xFFF03232 : 0xFF8A2832;
+			u32 fillBot = isSelected ? 0xFFA6161A : 0xFF591820;
+			DrawQuad(kBarX, barY, fillW, kBarH * 0.5f, fillTop, BlendMode::Alpha);
+			DrawQuad(kBarX, barY + kBarH * 0.5f, fillW, kBarH * 0.5f, fillBot, BlendMode::Alpha);
+		}
+
+		// 5. Slider imleci
+		f32 thumbW = 6.0f;
+		f32 thumbH = kBarH + 6.0f;
+		f32 thumbX = kBarX + fillW - (thumbW * 0.5f);
+		f32 thumbY = barY - 3.0f;
+
+		DrawQuad(thumbX - 1.0f, thumbY - 1.0f, thumbW + 2.0f, thumbH + 2.0f, 0xEE040610, BlendMode::Alpha);
+		DrawQuad(thumbX, thumbY, thumbW, thumbH,
+			isSelected ? 0xFFFFFFFF : 0xFF9AA8E0, BlendMode::Alpha);
+		if (isSelected)
+		{
+			DrawQuad(thumbX + 2.0f, thumbY + 2.0f, 2.0f, thumbH - 4.0f, 0xFFE62429, BlendMode::Alpha);
+		}
+
+		// 6. Yuzde degeri
+		char valBuf[16];
+		std::snprintf(valBuf, sizeof(valBuf), "%d%%", value);
+		DrawText(kBarX + kBarW + 14.0f, vy, valBuf, false, colTop, colBot, Align::Left, 0.95f);
+
+		return (value != prevVal);
 	}
 
 	const std::vector<UIQuadCmd>& GetDrawCommands()

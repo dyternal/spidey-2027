@@ -14,9 +14,19 @@ enum EDisplayMode
 
 extern int gDisplayMode;
 
+// Audio ayarlari (0 - 100 arasi yuzdelik degerler, Mono: 0 = Stereo, 1 = Mono)
+extern int gMusicSfxLevel;
+extern int gVoiceLevel;
+extern int gMovieLevel;
+extern int gAudioMono;
+extern int gFpsLimit; // 30, 60 veya 120
+
 void LoadDisplayConfig();
 void SaveDisplayConfig();
 void ApplyDisplayMode(HWND hwnd, int mode, int width, int height);
 const char* GetDisplayModeLabel(int mode);
+
+void ApplyAudioConfig();
+const char* GetAudioModeLabel(int mono);
 
 #endif
